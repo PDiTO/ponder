@@ -52,7 +52,6 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 0) {
                 SettingsSidebar(app: app, section: $section)
                     .frame(width: 184)
-                    .padding(.top, 4)
                     .padding(.leading, 12)
                     .padding(.bottom, 12)
 
@@ -67,7 +66,7 @@ struct SettingsView: View {
                         case .history: HistoryPage(app: app)
                         }
                     }
-                    .padding(.top, 6)
+                    .padding(.top, 2)
                     .padding(.leading, 20)
                     .padding(.trailing, 22)
                     .padding(.bottom, 24)

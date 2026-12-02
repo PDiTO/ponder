@@ -193,6 +193,13 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.titlebarSeparatorStyle = .none
+            // An empty unified toolbar gives the traffic lights standard macOS insets (~19×18 pt)
+            // instead of the cramped 9×6 pt legacy titlebar corner.
+            let toolbar = NSToolbar(identifier: "PonderSettingsToolbar")
+            toolbar.allowsUserCustomization = false
+            toolbar.displayMode = .iconOnly
+            window.toolbar = toolbar
+            window.toolbarStyle = .unified
             window.backgroundColor = Theme.paperNSColor
             window.minSize = NSSize(width: 700, height: 520)
             window.setContentSize(NSSize(width: 740, height: 560))
