@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="neon-3-clip">
+      <path d="M 168 0 H 344 C 478 0 512 34 512 168 V 344 C 512 478 478 512 344 512 H 168 C 34 512 0 478 0 344 V 168 C 0 34 34 0 168 0 Z"/>
+    </clipPath>
+    <linearGradient id="neon-3-chassis" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eceef4"/>
+      <stop offset="55%" stop-color="#dde0ea"/>
+      <stop offset="100%" stop-color="#c9cedb"/>
+    </linearGradient>
+    <linearGradient id="neon-3-well" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9ca3b5"/>
+      <stop offset="100%" stop-color="#c5cad8"/>
+    </linearGradient>
+    <linearGradient id="neon-3-cap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#f5f6fa"/>
+      <stop offset="100%" stop-color="#dfe3ee"/>
+    </linearGradient>
+    <linearGradient id="neon-3-dish" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eceff6"/>
+      <stop offset="48%" stop-color="#f7f8fc"/>
+      <stop offset="100%" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="neon-3-dish-stroke" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#cfd5e3" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="neon-3-glyph" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3659ef"/>
+      <stop offset="100%" stop-color="#1c38b5"/>
+    </linearGradient>
+    <radialGradient id="neon-3-led" cx="40%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#a6bcff"/>
+      <stop offset="45%" stop-color="#3c62f5"/>
+      <stop offset="100%" stop-color="#1c38b5"/>
+    </radialGradient>
+    <linearGradient id="neon-3-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#6e768a" stop-opacity="0.3"/>
+    </linearGradient>
+    <filter id="neon-3-cap-shadow" x="-15%" y="-12%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="15" flood-color="#1f2538" flood-opacity="0.22"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#1f2538" flood-opacity="0.16"/>
+    </filter>
+    <filter id="neon-3-led-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="5" result="g"/>
+      <feMerge>
+        <feMergeNode in="g"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g clip-path="url(#neon-3-clip)">
+    <path d="M 168 0 H 344 C 478 0 512 34 512 168 V 344 C 512 478 478 512 344 512 H 168 C 34 512 0 478 0 344 V 168 C 0 34 34 0 168 0 Z" fill="url(#neon-3-chassis)"/>
+    <rect x="50" y="54" width="412" height="412" rx="88" fill="url(#neon-3-well)"/>
+    <rect x="60" y="56" width="392" height="392" rx="80" fill="url(#neon-3-cap)" filter="url(#neon-3-cap-shadow)"/>
+    <rect x="61.5" y="57.5" width="389" height="389" rx="78.5" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="2.5"/>
+    <rect x="92" y="84" width="328" height="320" rx="56" fill="url(#neon-3-dish)" stroke="url(#neon-3-dish-stroke)" stroke-width="2"/>
+    <circle cx="364" cy="136" r="11" fill="url(#neon-3-led)" filter="url(#neon-3-led-glow)"/>
+    <circle cx="361" cy="133" r="3" fill="#ffffff" fill-opacity="0.88"/>
+    <g transform="translate(0, 3)" fill="#ffffff" fill-opacity="0.72">
+      <rect x="166" y="218" width="24" height="60" rx="12"/>
+      <rect x="205" y="178" width="24" height="140" rx="12"/>
+      <rect x="244" y="154" width="24" height="188" rx="12"/>
+      <rect x="283" y="188" width="24" height="120" rx="12"/>
+      <rect x="322" y="212" width="24" height="72" rx="12"/>
+    </g>
+    <g fill="url(#neon-3-glyph)">
+      <rect x="166" y="218" width="24" height="60" rx="12"/>
+      <rect x="205" y="178" width="24" height="140" rx="12"/>
+      <rect x="244" y="154" width="24" height="188" rx="12"/>
+      <rect x="283" y="188" width="24" height="120" rx="12"/>
+      <rect x="322" y="212" width="24" height="72" rx="12"/>
+    </g>
+    <path d="M 168 0 H 344 C 478 0 512 34 512 168 V 344 C 512 478 478 512 344 512 H 168 C 34 512 0 478 0 344 V 168 C 0 34 34 0 168 0 Z" fill="none" stroke="url(#neon-3-rim)" stroke-width="5"/>
+  </g>
+</svg>

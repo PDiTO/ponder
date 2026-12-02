@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420" role="img" aria-label="Ponder architecture diagram showing Client-only Core ML mode and Client plus Linux CUDA Server mode">
+  <defs>
+    <style>
+      .bg { fill: #F2F2F7; }
+      .sheet { fill: #FFFFFF; stroke: #D8D8DF; stroke-width: 1; }
+      .accent-sheet { fill: #FFFFFF; stroke: #2447D5; stroke-width: 1.25; }
+      .pill { fill: #ECECF2; }
+      .pill-indigo { fill: #E9EEFD; }
+      .pill-green { fill: #E5F5EC; }
+      .title { font: 700 15px -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "Segoe UI", sans-serif; fill: #0B0B0F; }
+      .label { font: 600 13px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; fill: #0B0B0F; }
+      .sub { font: 400 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; fill: #5E5E69; }
+      .mono { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; fill: #2447D5; }
+      .mono-green { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; fill: #12924F; }
+      .kicker { font: 700 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; fill: #5E5E69; letter-spacing: 1px; }
+      .arrow { stroke: #2447D5; stroke-width: 1.75; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+      .arrow-muted { stroke: #8E8E98; stroke-width: 1.5; fill: none; stroke-dasharray: 4 4; stroke-linecap: round; }
+    </style>
+    <marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2447D5"/>
+    </marker>
+    <marker id="head-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8E8E98"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="920" height="420" rx="20"/>
+
+  <!-- Left container: macOS Client -->
+  <rect class="sheet" x="24" y="24" width="420" height="372" rx="16"/>
+  <text class="kicker" x="44" y="52">MACOS CLIENT (APPLE SILICON)</text>
+  <text class="title" x="44" y="74">Ponder.app</text>
+  <rect class="pill-indigo" x="308" y="54" width="116" height="24" rx="12"/>
+  <text class="mono" x="366" y="70" text-anchor="middle">Closed mic idle</text>
+
+  <!-- Step 1: Hotkey + Capture -->
+  <rect class="sheet" x="44" y="96" width="380" height="72" rx="12"/>
+  <rect class="pill-indigo" x="58" y="110" width="44" height="28" rx="8"/>
+  <text class="mono" x="80" y="128" text-anchor="middle">⌥⌘</text>
+  <text class="label" x="114" y="124">Global Hotkey &amp; CoreAudio HAL</text>
+  <text class="sub" x="114" y="143">Hold to talk or tap to toggle · 128-frame C IOProc (~52 ms start)</text>
+  <text class="sub" x="114" y="158">Floating 96×34 HUD (&lt;2 ms) + CoreAudio start/stop chime</text>
+
+  <!-- Step 2: Mode Router -->
+  <rect class="sheet" x="44" y="190" width="380" height="84" rx="12"/>
+  <text class="label" x="60" y="214">16 kHz Mono PCM16</text>
+  <text class="sub" x="60" y="232">Routes to GPU server (Network) or on-device Core ML (Local)</text>
+  <rect class="pill-green" x="60" y="243" width="174" height="22" rx="11"/>
+  <text class="mono-green" x="147" y="258" text-anchor="middle">Zero-loss clip recovery</text>
+  <rect class="pill" x="242" y="243" width="166" height="22" rx="11"/>
+  <text class="sub" x="325" y="258" text-anchor="middle">Auto-fallback if offline</text>
+
+  <!-- Step 3: Output -->
+  <rect class="sheet" x="44" y="296" width="380" height="80" rx="12"/>
+  <text class="label" x="60" y="320">Focus-Verified Paste &amp; 7-Day History</text>
+  <text class="sub" x="60" y="339">Verifies active app/field before Cmd+V · restores clipboard</text>
+  <text class="sub" x="60" y="356">⇧⌘V re-pastes last take without touching your clipboard</text>
+
+  <!-- Internal vertical arrows in Mac client -->
+  <path class="arrow" d="M 234 168 L 234 188" marker-end="url(#head)"/>
+  <path class="arrow" d="M 234 274 L 234 294" marker-end="url(#head)"/>
+
+  <!-- Right top container: Option 1 Client-Only -->
+  <rect class="sheet" x="492" y="24" width="404" height="162" rx="16"/>
+  <text class="kicker" x="512" y="52">OPTION 1 · CLIENT-ONLY (NO SERVER)</text>
+  <text class="title" x="512" y="74">On-Device Core ML Helper</text>
+  <rect class="pill" x="772" y="54" width="104" height="24" rx="12"/>
+  <text class="sub" x="824" y="70" text-anchor="middle">0 MB RAM idle</text>
+
+  <rect class="sheet" x="512" y="92" width="364" height="76" rx="12"/>
+  <text class="label" x="528" y="114">ponder-local (Rust + Parakeet TDT v3 Core ML)</text>
+  <text class="sub" x="528" y="133">Downloads on demand (~600 MB) · loads only in Local mode</text>
+  <text class="sub" x="528" y="151">Runs same Vocab normalizer locally · 100% offline capable</text>
+
+  <!-- Right bottom container: Option 2 Network CUDA Server -->
+  <rect class="accent-sheet" x="492" y="206" width="404" height="190" rx="16"/>
+  <text class="kicker" x="512" y="234">OPTION 2 · CLIENT + GPU SERVER (LAN / TAILSCALE)</text>
+  <text class="title" x="512" y="256">ponder-server (Linux CUDA)</text>
+  <rect class="pill-green" x="770" y="236" width="106" height="24" rx="12"/>
+  <text class="mono-green" x="823" y="252" text-anchor="middle">~50–100 ms</text>
+
+  <rect class="sheet" x="512" y="274" width="364" height="104" rx="12"/>
+  <text class="label" x="528" y="296">Rust axum + CUDA Parakeet TDT 0.6B v3</text>
+  <text class="sub" x="528" y="315">POST /v1/transcribe · raw PCM16 or WAV</text>
+  <text class="sub" x="528" y="333">GET/PUT /v1/vocab · syncs Words &amp; Replacements to all Macs</text>
+  <text class="sub" x="528" y="351">Systemd user service · 150–450× real-time on RTX GPUs</text>
+
+  <!-- Connecting arrows between Client and Backends -->
+  <path class="arrow-muted" d="M 424 216 C 458 216, 456 128, 490 128" marker-end="url(#head-muted)"/>
+  <path class="arrow" d="M 424 242 C 458 242, 456 306, 490 306" marker-end="url(#head)"/>
+  <path class="arrow" d="M 490 336 C 458 336, 458 336, 426 336" marker-end="url(#head)"/>
+
+  <!-- Labels on transport -->
+  <rect class="pill" x="434" y="156" width="50" height="18" rx="9"/>
+  <text class="sub" x="459" y="169" text-anchor="middle" style="font-size:10px;">Local</text>
+  <rect class="pill-indigo" x="430" y="270" width="58" height="18" rx="9"/>
+  <text class="mono" x="459" y="283" text-anchor="middle" style="font-size:10px;">HTTP</text>
+</svg>

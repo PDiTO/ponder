@@ -1,0 +1,10 @@
+/target
+/macos/PonderApp/.build
+/macos/PonderApp/.swiftpm
+/macos/build
+*.app
+*.zip
+*.dmg
+*.xcuserstate
+xcuserdata/
+.DS_Store

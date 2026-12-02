@@ -1,0 +1,14 @@
+[package]
+name = "ponder-local"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+ponder-core = { path = "../ponder-core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+scriptrs = { version = "0.5.1", features = ["long-form"] }

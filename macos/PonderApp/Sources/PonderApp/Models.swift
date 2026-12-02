@@ -1,0 +1,232 @@
+import Foundation
+
+enum BackendMode: String, CaseIterable, Identifiable, Codable {
+    case network
+    case local
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .network: return "Network (Tailscale)"
+        case .local: return "Local (Apple Silicon)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .network: return "Network"
+        case .local: return "Local"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .network: return "network"
+        case .local: return "cpu"
+        }
+    }
+}
+
+enum HotkeyPreset: String, CaseIterable, Identifiable, Codable {
+    case optionCommand
+    case rightOption
+    case rightCommand
+    case fnKey
+    case controlSpace
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .optionCommand: return "Option + Command (⌥⌘)"
+        case .rightOption: return "Right Option (⌥)"
+        case .rightCommand: return "Right Command (⌘)"
+        case .fnKey: return "Fn / Globe"
+        case .controlSpace: return "Control + Space"
+        }
+    }
+
+    /// Compact glyphs for running text: "Hold or tap ⌥⌘ to dictate."
+    var shortLabel: String {
+        switch self {
+        case .optionCommand: return "⌥⌘"
+        case .rightOption: return "Right ⌥"
+        case .rightCommand: return "Right ⌘"
+        case .fnKey: return "Fn"
+        case .controlSpace: return "⌃Space"
+        }
+    }
+
+    /// One-line note shown under the hotkey picker.
+    var hint: String {
+        switch self {
+        case .optionCommand: return "Either ⌥ with either ⌘. Shortcuts like ⌥⌘I still pass through."
+        case .rightOption: return "Left ⌥ keeps typing accents as usual."
+        case .rightCommand: return "Left ⌘ shortcuts are untouched."
+        case .fnKey: return "Set the Globe key to “Do Nothing” in Keyboard settings."
+        case .controlSpace: return "Turn off the macOS ⌃Space input-source shortcut first."
+        }
+    }
+}
+
+enum PasteLastHotkeyPreset: String, CaseIterable, Identifiable, Codable {
+    case shiftCommandV
+    case controlCommandV
+    case optionShiftV
+    case off
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .shiftCommandV: return "Shift + Command + V (⇧⌘V)"
+        case .controlCommandV: return "Control + Command + V (⌃⌘V)"
+        case .optionShiftV: return "Option + Shift + V (⌥⇧V)"
+        case .off: return "Off"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .shiftCommandV: return "⇧⌘V"
+        case .controlCommandV: return "⌃⌘V"
+        case .optionShiftV: return "⌥⇧V"
+        case .off: return "Off"
+        }
+    }
+}
+
+struct HealthResponse: Codable, Equatable {
+    let ok: Bool
+    let service: String
+    let version: String
+    let host: String
+    let engine: String
+    let model: String
+    let vocab_words: Int
+    let vocab_aliases: Int
+    let load_s: Double
+}
+
+struct TimingsMs: Codable, Equatable {
+    let decode_ms: Double
+    let infer_ms: Double
+    let post_ms: Double
+    let server_total_ms: Double
+}
+
+struct TranscribeResponse: Codable, Equatable {
+    let text: String
+    let raw_text: String
+    let model: String
+    let audio_duration_ms: UInt64
+    let skipped_silence: Bool
+    let timings_ms: TimingsMs
+}
+
+struct VocabConfig: Codable, Equatable {
+    var words: [String]
+    var aliases: [String: String]
+
+    static let empty = VocabConfig(words: [], aliases: [:])
+}
+
+struct LocalModelStatus: Codable, Equatable {
+    let installed: Bool
+    let model: String
+    let size_bytes: UInt64
+    let models_dir: String
+}
+
+enum EndpointStatus: Equatable {
+    case unknown
+    case checking
+    case connected(HealthResponse, pingMs: Int)
+    case error(String)
+
+    var isHealthy: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+
+    /// Round-trip time of the last successful /health probe.
+    var pingMs: Int? {
+        if case .connected(_, let ping) = self { return ping }
+        return nil
+    }
+
+    var health: HealthResponse? {
+        if case .connected(let h, _) = self { return h }
+        return nil
+    }
+}
+
+struct TranscriptEntry: Identifiable, Codable, Equatable {
+    let id: UUID
+    let timestamp: Date
+    let text: String
+    let backend: String
+    /// Key-up to text-ready, measured on the Mac.
+    let totalMs: Int
+    /// Model inference only (CUDA on the server, Core ML locally).
+    let inferMs: Int
+    /// Everything outside the server's own work: upload, Tailscale hops, response.
+    let networkMs: Int
+    let audioDurationMs: Int
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date,
+        text: String,
+        backend: String,
+        totalMs: Int,
+        inferMs: Int,
+        networkMs: Int,
+        audioDurationMs: Int
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.text = text
+        self.backend = backend
+        self.totalMs = totalMs
+        self.inferMs = inferMs
+        self.networkMs = networkMs
+        self.audioDurationMs = audioDurationMs
+    }
+
+    var isLocal: Bool { backend.hasPrefix("local") }
+
+    /// Short source for pills: "ai" rather than "ai.tailnet.ts.net", or "Local".
+    var backendLabel: String {
+        if isLocal { return backend.contains("fallback") ? "Local fallback" : "Local" }
+        // Keep IP addresses whole; trim MagicDNS names to the machine name.
+        if backend.allSatisfy({ $0.isNumber || $0 == "." || $0 == ":" }) { return backend }
+        return backend.split(separator: ".").first.map(String.init) ?? backend
+    }
+
+    /// "GPU" for the CUDA server, "Core ML" for the on-device helper.
+    var engineLabel: String { isLocal ? "Core ML" : "GPU" }
+
+    /// Seconds of audio transcribed per second of inference, e.g. 455x.
+    var realtimeFactor: Double? {
+        guard inferMs > 0, audioDurationMs > 0 else { return nil }
+        return Double(audioDurationMs) / Double(inferMs)
+    }
+}
+
+/// Saved only when transcription fails, so a long spoken take is never lost.
+/// Pruned automatically after 7 days or deleted immediately once retried.
+struct FailedRecording: Identifiable, Codable, Equatable {
+    let id: UUID
+    let timestamp: Date
+    let audioDurationMs: Int
+    let fileName: String
+    let errorMessage: String
+}
+
+struct AudioDeviceInfo: Identifiable, Hashable {
+    let id: UInt32
+    let uid: String
+    let name: String
+}

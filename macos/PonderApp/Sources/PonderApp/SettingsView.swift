@@ -1,0 +1,1343 @@
+import AppKit
+import SwiftUI
+
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case engine
+    case audio
+    case vocabulary
+    case history
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .engine: return "Engine"
+        case .audio: return "Audio & Hotkey"
+        case .vocabulary: return "Vocabulary"
+        case .history: return "History"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .engine: return "Where speech becomes text, and how fast."
+        case .audio: return "The key you hold and the mic it listens to."
+        case .vocabulary: return "Words and fixes shared with every Mac."
+        case .history: return "Kept for 7 days. Click one to copy."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .engine: return "bolt.horizontal"
+        case .audio: return "mic"
+        case .vocabulary: return "character.book.closed"
+        case .history: return "clock"
+        }
+    }
+}
+
+/// Paper canvas, a floating sheet sidebar, and sheet cards for content.
+///
+/// A dedicated top strip of paper matches the measured macOS title-bar height so
+/// the traffic lights sit cleanly above the rounded sidebar card and never collide
+/// with scrolled content.
+struct SettingsView: View {
+    @ObservedObject var app: AppController
+    @State private var section: SettingsSection = .engine
+    @State private var titleBarHeight: CGFloat = 34
+
+    var body: some View {
+        let layout = ZStack {
+            Theme.paper.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                // Title-bar spacer: never hit-testable, so the traffic lights always get the click.
+                Color.clear
+                    .frame(height: titleBarHeight)
+                    .allowsHitTesting(false)
+
+                HStack(alignment: .top, spacing: 0) {
+                    SettingsSidebar(app: app, section: $section)
+                        .frame(width: 184)
+                        .padding(.top, 4)
+                        .padding(.leading, 12)
+                        .padding(.bottom, 12)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            pageHeader
+
+                            switch section {
+                            case .engine: EnginePage(app: app)
+                            case .audio: AudioPage(app: app)
+                            case .vocabulary: VocabularyPage(app: app)
+                            case .history: HistoryPage(app: app)
+                            }
+                        }
+                        .padding(.top, 6)
+                        .padding(.leading, 20)
+                        .padding(.trailing, 22)
+                        .padding(.bottom, 24)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .id(section)
+                    .clipped()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .ignoresSafeArea(.container, edges: .top)
+        }
+        .background(SettingsWindowHelper(titleBarHeight: $titleBarHeight))
+        .frame(minWidth: 700, idealWidth: 740, minHeight: 520, idealHeight: 560)
+        .onAppear {
+            app.refreshPermissions(prompt: false)
+            app.refreshAudioDevices()
+        }
+
+        if #available(macOS 15.0, *) {
+            layout
+                .containerBackground(Theme.paper, for: .window)
+        } else {
+            layout
+        }
+    }
+
+    private var pageHeader: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 10) {
+                Text(section.title)
+                    .font(Theme.rounded(26, .bold))
+                    .foregroundStyle(Theme.ink)
+                Spacer(minLength: 8)
+                if section == .vocabulary {
+                    VocabSyncPill(app: app)
+                }
+            }
+            Text(section.subtitle)
+                .font(Theme.text(13))
+                .foregroundStyle(Theme.ink3)
+        }
+        .padding(.horizontal, 2)
+    }
+}
+
+/// Reads the actual macOS title-bar height via public AppKit geometry and matches
+/// the window backing color to `Theme.paper` so live resizes never flash system grey.
+private struct SettingsWindowHelper: NSViewRepresentable {
+    @Binding var titleBarHeight: CGFloat
+
+    final class ProbeView: NSView {
+        var onMeasure: ((CGFloat) -> Void)?
+        private var lastReportedHeight: CGFloat = 0
+
+        /// Measurement-only background view spanning the window; never claim mouse events.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configureAndMeasure()
+        }
+
+        override func layout() {
+            super.layout()
+            configureAndMeasure()
+        }
+
+        private func configureAndMeasure() {
+            guard let window else { return }
+            if !window.titlebarAppearsTransparent {
+                window.titlebarAppearsTransparent = true
+            }
+            if window.backgroundColor !== Theme.paperNSColor {
+                window.backgroundColor = Theme.paperNSColor
+            }
+            let raw = window.frame.height - window.contentLayoutRect.height
+            let measured = max(34, raw.isFinite ? raw : 34)
+            if abs(measured - lastReportedHeight) > 0.5 {
+                lastReportedHeight = measured
+                onMeasure?(measured)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        bind(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        bind(nsView)
+    }
+
+    private func bind(_ view: ProbeView) {
+        view.onMeasure = { height in
+            DispatchQueue.main.async {
+                if abs(titleBarHeight - height) > 0.5 {
+                    titleBarHeight = height
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Sidebar
+
+private struct SettingsSidebar: View {
+    @ObservedObject var app: AppController
+    @Binding var section: SettingsSection
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text("Ponder")
+                    .font(Theme.rounded(21, .bold))
+                    .foregroundStyle(Theme.ink)
+                Text("SETTINGS")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .tracking(1.4)
+                    .foregroundStyle(Theme.ink3)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 12)
+            .padding(.bottom, 12)
+
+            ForEach(SettingsSection.allCases) { item in
+                SidebarRow(item: item, selected: section == item) {
+                    section = item
+                }
+            }
+
+            Spacer()
+
+            sidebarStatus
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 10)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .sheetSurface(radius: Theme.radiusSidebar)
+    }
+
+    /// Name and ping on top, state underneath. Each fact appears once.
+    private var sidebarStatus: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                StatusDot(tone: app.statusTone, size: 7, pulsing: app.isRecording)
+                Text(sidebarTitle)
+                    .font(Theme.text(12, .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let ping = app.endpointStatus.pingMs, app.backendMode == .network {
+                    Text("\(ping) ms")
+                        .font(Theme.text(11.5, .medium))
+                        .foregroundStyle(Theme.ink3)
+                }
+            }
+            Text(sidebarDetail)
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.ink3)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 14)
+        }
+        .padding(10)
+        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var sidebarTitle: String {
+        switch app.backendMode {
+        case .network: return app.shortServerHost
+        case .local: return "This Mac"
+        }
+    }
+
+    private var sidebarDetail: String {
+        if app.isRecording { return "Listening…" }
+        if app.isTranscribing { return "Transcribing…" }
+        switch app.backendMode {
+        case .network:
+            switch app.endpointStatus {
+            case .connected: return "Connected · GPU"
+            case .checking: return "Checking…"
+            case .unknown: return "Not tested yet"
+            case .error:
+                return (app.autoFallbackToLocal && app.localModels.isInstalled)
+                    ? "Offline · Local fallback ready"
+                    : "Unreachable"
+            }
+        case .local:
+            return app.localModels.isInstalled ? "Local · Core ML" : "Local model not installed"
+        }
+    }
+}
+
+private struct SidebarRow: View {
+    let item: SettingsSection
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: item.symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 18)
+                Text(item.title)
+                    .font(Theme.text(13, selected ? .semibold : .medium))
+                Spacer()
+            }
+            .foregroundStyle(selected ? Theme.indigo : Theme.ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                rowBackground,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var rowBackground: Color {
+        if selected { return Theme.fill }
+        if hovering { return Theme.fill.opacity(0.55) }
+        return .clear
+    }
+}
+
+// MARK: - Shared rows
+
+/// A label on the left, a control on the right, like a Kakeibo ledger row.
+private struct SettingRow<Trailing: View>: View {
+    let title: String
+    var detail: String?
+    var symbol: String?
+    var verticalPadding: CGFloat = 10
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.indigo)
+                    .frame(width: 20)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.text(13, .semibold))
+                    .foregroundStyle(Theme.ink)
+                if let detail {
+                    Text(detail)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 10)
+            trailing
+        }
+        .padding(.vertical, verticalPadding)
+    }
+}
+
+private struct ToggleRow: View {
+    let title: String
+    var detail: String?
+    var verticalPadding: CGFloat = 10
+    @Binding var isOn: Bool
+
+    var body: some View {
+        SettingRow(title: title, detail: detail, verticalPadding: verticalPadding) {
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(Theme.indigo)
+        }
+    }
+}
+
+private struct StatBlock: View {
+    let label: String
+    let value: String
+    var unit: String?
+    var tone: StatusTone?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                if let tone {
+                    Circle().fill(tone.color).frame(width: 6, height: 6)
+                }
+                Text(label)
+                    .font(Theme.text(11.5))
+                    .foregroundStyle(Theme.ink3)
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(Theme.rounded(19, .bold))
+                    .foregroundStyle(Theme.ink)
+                if let unit {
+                    Text(unit)
+                        .font(Theme.text(11.5, .medium))
+                        .foregroundStyle(Theme.ink3)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private func medianDouble(_ values: [Double]) -> Double? {
+    guard !values.isEmpty else { return nil }
+    let sorted = values.sorted()
+    let mid = sorted.count / 2
+    return sorted.count.isMultiple(of: 2) ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+}
+
+private func median(_ values: [Int]) -> Int? {
+    guard !values.isEmpty else { return nil }
+    let sorted = values.sorted()
+    let mid = sorted.count / 2
+    return sorted.count.isMultiple(of: 2) ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+}
+
+// MARK: - Engine
+
+private struct EnginePage: View {
+    @ObservedObject var app: AppController
+    @FocusState private var endpointFocused: Bool
+
+    private var fallbackBinding: Binding<Bool> {
+        Binding(
+            get: { app.localModels.isInstalled && app.autoFallbackToLocal },
+            set: { app.autoFallbackToLocal = $0 }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if !app.accessibilityGranted || !app.microphoneGranted {
+                PermissionsBanner(app: app)
+            }
+
+            LatencyHeroCard(app: app)
+
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Transcription engine")
+                SheetCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ModeSwitcher(app: app)
+                        if app.showLocalDownloadPrompt && !app.localModels.isInstalled {
+                            LocalDownloadPrompt(app: app)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Tailscale endpoint")
+                                .font(Theme.text(12, .medium))
+                                .foregroundStyle(Theme.ink3)
+                            HStack(spacing: 8) {
+                                TextField(
+                                    "Server Endpoint",
+                                    text: $app.serverURL,
+                                    prompt: Text(AppController.serverURLPlaceholder)
+                                )
+                                .focused($endpointFocused)
+                                .kakeiboField(focused: endpointFocused)
+                                .onSubmit { Task { await app.testEndpointAndSync() } }
+                                Button("Test") { Task { await app.testEndpointAndSync() } }
+                                    .buttonStyle(.kakeibo(.primary))
+                                    .fixedSize()
+                            }
+                            healthRow
+                        }
+
+                        Hairline()
+
+                        ToggleRow(
+                            title: "Auto-fallback to Local",
+                            detail: app.localModels.isInstalled
+                                ? "Use Core ML on this Mac if the server can't be reached."
+                                : "Install the Local model below to enable this.",
+                            verticalPadding: 2,
+                            isOn: fallbackBinding
+                        )
+                        .disabled(!app.localModels.isInstalled)
+                    }
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: app.showLocalDownloadPrompt)
+
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Local model", trailing: "Optional")
+                LocalModelCard(app: app)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var healthRow: some View {
+        HStack(spacing: 7) {
+            switch app.endpointStatus {
+            case .unknown:
+                StatusDot(tone: .idle, size: 7)
+                Text("Not tested yet")
+                    .foregroundStyle(Theme.ink3)
+            case .checking:
+                ProgressView().controlSize(.mini)
+                Text("Checking /health…")
+                    .foregroundStyle(Theme.ink3)
+            case .connected(let health, let ping):
+                StatusDot(tone: .good, size: 7)
+                Text("\(health.host) · \(health.engine) · \(health.model)")
+                    .foregroundStyle(Theme.ink2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 6)
+                Pill(text: "\(ping) ms ping", tone: StatusTone.forPing(ping))
+            case .error(let message):
+                StatusDot(tone: .bad, size: 7)
+                Text(message)
+                    .foregroundStyle(Theme.loss)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(Theme.text(12))
+        .padding(.top, 2)
+    }
+}
+
+/// The headline figure: the last dictation's end-to-end time, with its parts.
+private struct LatencyHeroCard: View {
+    @ObservedObject var app: AppController
+
+    var body: some View {
+        SheetCard(padding: 16) {
+            if let latest = app.history.first {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("Last dictation")
+                                .font(Theme.text(12.5, .medium))
+                                .foregroundStyle(Theme.ink3)
+                            Text(formatTimestamp(latest.timestamp))
+                                .font(Theme.text(12.5))
+                                .foregroundStyle(Theme.ink3)
+                            Spacer()
+                            Pill(text: latest.backendLabel, symbol: latest.isLocal ? "cpu" : "network")
+                        }
+
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text("\(latest.totalMs)")
+                                .font(Theme.rounded(48, .bold))
+                                .foregroundStyle(Theme.ink)
+                            Text("ms")
+                                .font(Theme.rounded(20, .semibold))
+                                .foregroundStyle(Theme.ink3)
+                            StatusDot(tone: StatusTone.forTotal(latest.totalMs), size: 9)
+                                .padding(.leading, 4)
+                                .alignmentGuide(.firstTextBaseline) { d in d[.bottom] + 4 }
+                            Spacer()
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        StatBlock(label: "\(latest.engineLabel) inference", value: "\(latest.inferMs)", unit: "ms")
+                        if !latest.isLocal {
+                            StatBlock(label: "Network", value: "\(latest.networkMs)", unit: "ms")
+                        }
+                        // Live ping sits in the endpoint row below; this card is about the take.
+                        StatBlock(
+                            label: "Audio",
+                            value: String(format: "%.1f", Double(latest.audioDurationMs) / 1000),
+                            unit: "s"
+                        )
+                        StatBlock(label: "Real-time", value: LatencyFormat.multiplier(latest.realtimeFactor))
+                    }
+
+                    Hairline()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Recent")
+                                .font(Theme.text(12, .semibold))
+                                .foregroundStyle(Theme.ink2)
+                            if let med = median(app.history.map(\.totalMs)) {
+                                Text("median \(med) ms")
+                                    .font(Theme.text(12))
+                                    .foregroundStyle(Theme.ink3)
+                            }
+                            Spacer()
+                            ChartLegend()
+                        }
+                        LatencyBarChart(entries: app.history, height: 54)
+                    }
+                }
+            } else {
+                // First launch: say what to press, not a row of empty figures.
+                HStack(alignment: .center, spacing: 14) {
+                    IconTile(symbol: "waveform", tint: Theme.indigo, size: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Ready to dictate")
+                            .font(Theme.rounded(17, .bold))
+                            .foregroundStyle(Theme.ink)
+                        Text("Hold to talk, or tap to start and stop. Latency for every take shows up here.")
+                            .font(Theme.text(12.5))
+                            .foregroundStyle(Theme.ink3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    KeyCap(text: app.hotkeyPreset.shortLabel)
+                }
+            }
+        }
+    }
+}
+
+/// The hotkey drawn as a keyboard key, e.g. "⌥⌘".
+private struct KeyCap: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(Theme.rounded(16, .semibold))
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Theme.ruleStrong, lineWidth: 0.5)
+            )
+            .fixedSize()
+    }
+}
+
+private struct LocalModelCard: View {
+    @ObservedObject var app: AppController
+    @State private var confirmRemove = false
+
+    private var models: LocalModelManager { app.localModels }
+
+    var body: some View {
+        SheetCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    IconTile(symbol: "cpu", tint: Theme.indigo, size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Parakeet TDT v3 · Core ML")
+                            .font(Theme.text(13, .semibold))
+                            .foregroundStyle(Theme.ink)
+                        Text(statusLine)
+                            .font(Theme.text(11.5))
+                            .foregroundStyle(Theme.ink3)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    if models.isDownloading || models.isRemoving {
+                        ProgressView().controlSize(.small)
+                    } else if models.isInstalled {
+                        Button("Remove") { confirmRemove = true }
+                            .buttonStyle(.kakeibo(.danger))
+                            .fixedSize()
+                            .confirmationDialog(
+                                "Remove local Core ML model?",
+                                isPresented: $confirmRemove
+                            ) {
+                                Button("Remove Model", role: .destructive) { app.removeLocalModel() }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("Frees \(models.formattedSize) of disk space. You can download it again later.")
+                            }
+                    } else {
+                        Button {
+                            app.downloadLocalModel(switchWhenReady: false)
+                        } label: {
+                            Label("Download", systemImage: "arrow.down")
+                                .fixedSize()
+                        }
+                        .buttonStyle(.kakeibo(.primary))
+                        .fixedSize()
+                    }
+                }
+
+                if models.isInstalled {
+                    Hairline()
+                    HStack(spacing: 12) {
+                        StatBlock(label: "On disk", value: models.formattedSize)
+                        StatBlock(label: "RAM when idle", value: "0", unit: "MB")
+                        StatBlock(
+                            label: "Helper",
+                            value: models.isHelperRunning ? "Running" : "Idle",
+                            tone: models.isHelperRunning ? .good : .idle
+                        )
+                    }
+                }
+
+                if let err = models.lastError {
+                    Text(err)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.loss)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var statusLine: String {
+        if models.isRemoving { return "Removing local Core ML model…" }
+        if models.isDownloading { return models.downloadStatus }
+        if models.isInstalled {
+            return "Loads on demand and unloads when you switch back."
+        }
+        return "For offline dictation and fallback. About 600 MB."
+    }
+}
+
+// MARK: - Audio & Hotkey
+
+private struct AudioPage: View {
+    @ObservedObject var app: AppController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Hotkey")
+                SheetCard(padding: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            SettingRow(
+                                title: "Dictation key",
+                                symbol: "keyboard",
+                                verticalPadding: 2
+                            ) {
+                                KakeiboMenuPicker(title: app.hotkeyPreset.label, maxWidth: nil) {
+                                    Picker("Dictation key", selection: $app.hotkeyPreset) {
+                                        ForEach(HotkeyPreset.allCases) { preset in
+                                            Text(preset.label).tag(preset)
+                                        }
+                                    }
+                                    .pickerStyle(.inline)
+                                    .labelsHidden()
+                                }
+                                .fixedSize()
+                            }
+
+                            HStack(spacing: 18) {
+                                gestureHint("Hold", "to talk")
+                                gestureHint("Tap", "to toggle")
+                                gestureHint("Esc", "to cancel")
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.leading, 32)
+                        }
+
+                        Hairline()
+
+                        SettingRow(
+                            title: "Paste last transcript",
+                            symbol: "doc.on.clipboard",
+                            verticalPadding: 2
+                        ) {
+                            KakeiboMenuPicker(title: app.pasteLastHotkeyPreset.label, maxWidth: nil) {
+                                Picker("Paste last transcript", selection: $app.pasteLastHotkeyPreset) {
+                                    ForEach(PasteLastHotkeyPreset.allCases) { preset in
+                                        Text(preset.label).tag(preset)
+                                    }
+                                }
+                                .pickerStyle(.inline)
+                                .labelsHidden()
+                            }
+                            .fixedSize()
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(
+                    title: "Microphone",
+                    trailing: "\(app.inputDevices.count) input\(app.inputDevices.count == 1 ? "" : "s")"
+                )
+                MicrophoneList(app: app)
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Feedback")
+                SheetCard(padding: 0) {
+                    VStack(spacing: 0) {
+                        ToggleRow(
+                            title: "Sound cues",
+                            detail: "A short chime the instant the key goes down and up.",
+                            verticalPadding: 11,
+                            isOn: $app.playSounds
+                        )
+                        .padding(.horizontal, 14)
+
+                        Hairline(inset: 14)
+
+                        ToggleRow(
+                            title: "Floating status capsule",
+                            detail: "Listening, transcribing and latency at the bottom of the screen.",
+                            verticalPadding: 11,
+                            isOn: $app.showOverlayHUD
+                        )
+                        .padding(.horizontal, 14)
+                    }
+                }
+            }
+        }
+    }
+
+    private func gestureHint(_ key: String, _ effect: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(key)
+                .font(Theme.text(11.5, .semibold))
+                .foregroundStyle(Theme.ink2)
+            Text(effect)
+                .font(Theme.text(11.5))
+                .foregroundStyle(Theme.ink3)
+                .lineLimit(1)
+        }
+    }
+}
+
+/// Every input as a row; click one to choose it. A chosen mic that has gone
+/// away stays listed so you can see why the default is being used.
+private struct MicrophoneList: View {
+    @ObservedObject var app: AppController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MicRow(
+                name: "System Default",
+                detail: "Whatever input macOS Sound settings use",
+                symbol: "desktopcomputer",
+                selected: app.inputDeviceUID.isEmpty
+            ) {
+                app.inputDeviceUID = ""
+            }
+
+            ForEach(app.inputDevices) { dev in
+                Hairline(inset: 46)
+                MicRow(
+                    name: dev.name,
+                    detail: nil,
+                    symbol: "mic",
+                    selected: app.inputDeviceUID == dev.uid
+                ) {
+                    app.inputDeviceUID = dev.uid
+                }
+            }
+
+            if app.pinnedMicDisconnected {
+                Hairline(inset: 46)
+                HStack(spacing: 12) {
+                    Image(systemName: "mic.slash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.warn)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Chosen mic unplugged")
+                            .font(Theme.text(13, .semibold))
+                            .foregroundStyle(Theme.ink)
+                        Text("Using System Default until it's back")
+                            .font(Theme.text(11.5))
+                            .foregroundStyle(Theme.ink2)
+                    }
+                    Spacer()
+                    Button("Use Default") { app.inputDeviceUID = "" }
+                        .buttonStyle(.kakeibo(.secondary, compact: true))
+                        .fixedSize()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+        .sheetSurface()
+    }
+}
+
+private struct MicRow: View {
+    let name: String
+    let detail: String?
+    let symbol: String
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(selected ? Theme.indigo : Theme.ink3)
+                    .frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(Theme.text(13, selected ? .semibold : .regular))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    if let detail {
+                        Text(detail)
+                            .font(Theme.text(11.5))
+                            .foregroundStyle(Theme.ink3)
+                    }
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Theme.indigo)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(hovering ? Theme.fill.opacity(0.55) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - Vocabulary
+
+/// "Synced", "Local" or "Offline", on the Vocabulary title row.
+private struct VocabSyncPill: View {
+    @ObservedObject var app: AppController
+
+    private var state: VocabSyncState {
+        // A list that synced earlier is still "Offline" once the server drops.
+        if case .error = app.endpointStatus, app.backendMode == .network { return .offline }
+        return app.vocabStore.syncState
+    }
+
+    private var tone: StatusTone {
+        switch state {
+        case .synced: return .good
+        case .local: return .idle
+        case .offline: return .caution
+        }
+    }
+
+    var body: some View {
+        Pill(text: state.label, tone: tone)
+            .help(state.detail)
+    }
+}
+
+private struct VocabularyPage: View {
+    private enum Field: Hashable {
+        case word
+        case heard
+        case written
+    }
+
+    @ObservedObject var app: AppController
+    @State private var newWord = ""
+    @State private var newHeard = ""
+    @State private var newWritten = ""
+    @FocusState private var focusedField: Field?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(
+                    title: "Words",
+                    trailing: app.vocabStore.config.words.isEmpty ? nil : "\(app.vocabStore.config.words.count)"
+                )
+                SheetCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            TextField("Add a word, e.g. AVAudioEngine, Tailscale, ClickHouse", text: $newWord)
+                                .focused($focusedField, equals: .word)
+                                .kakeiboField(focused: focusedField == .word)
+                                .onSubmit(addWord)
+                            Button("Add", action: addWord)
+                                .buttonStyle(.kakeibo(.primary))
+                                .fixedSize()
+                                .disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+
+                        if !app.vocabStore.config.words.isEmpty {
+                            FlowLayout(spacing: 6, lineSpacing: 6) {
+                                ForEach(app.vocabStore.config.words, id: \.self) { word in
+                                    WordChip(word: word) {
+                                        if app.vocabStore.removeWord(word) {
+                                            app.saveVocabChanges()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Replacements", trailing: "heard → written")
+                SheetCard {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .bottom, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Heard")
+                                    .font(Theme.text(11.5, .medium))
+                                    .foregroundStyle(Theme.ink3)
+                                TextField("Heard", text: $newHeard, prompt: Text("e.g. rtx 2080 t"))
+                                    .focused($focusedField, equals: .heard)
+                                    .kakeiboField(focused: focusedField == .heard)
+                                    .onSubmit(addAlias)
+                            }
+
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.ink4)
+                                .frame(height: 30)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Written")
+                                    .font(Theme.text(11.5, .medium))
+                                    .foregroundStyle(Theme.ink3)
+                                TextField("Written", text: $newWritten, prompt: Text("e.g. RTX 2080 Ti"))
+                                    .focused($focusedField, equals: .written)
+                                    .kakeiboField(focused: focusedField == .written)
+                                    .onSubmit(addAlias)
+                            }
+
+                            Button("Add", action: addAlias)
+                                .buttonStyle(.kakeibo(.primary))
+                                .fixedSize()
+                                .disabled(
+                                    newHeard.trimmingCharacters(in: .whitespaces).isEmpty ||
+                                    newWritten.trimmingCharacters(in: .whitespaces).isEmpty
+                                )
+                        }
+
+                        let sortedKeys = app.vocabStore.config.aliases.keys.sorted()
+                        if !sortedKeys.isEmpty {
+                            Hairline()
+                                .padding(.top, 12)
+                                .padding(.bottom, 4)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(sortedKeys.enumerated()), id: \.element) { index, key in
+                                    if index > 0 { Hairline() }
+                                    ReplacementRow(
+                                        heard: key,
+                                        written: app.vocabStore.config.aliases[key] ?? ""
+                                    ) {
+                                        if app.vocabStore.removeAlias(key: key) {
+                                            app.saveVocabChanges()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func addWord() {
+        guard !newWord.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let changed = app.vocabStore.addWord(newWord)
+        newWord = ""
+        if changed {
+            app.saveVocabChanges()
+        }
+    }
+
+    /// Return in either field adds the pair once both halves are filled in;
+    /// a half-typed pair is left alone rather than wiped.
+    private func addAlias() {
+        guard !newHeard.trimmingCharacters(in: .whitespaces).isEmpty,
+              !newWritten.trimmingCharacters(in: .whitespaces).isEmpty
+        else { return }
+        let changed = app.vocabStore.setAlias(heard: newHeard, written: newWritten)
+        newHeard = ""
+        newWritten = ""
+        if changed {
+            app.saveVocabChanges()
+        }
+    }
+}
+
+private struct ReplacementRow: View {
+    let heard: String
+    let written: String
+    let onRemove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(heard)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.ink3)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Image(systemName: "arrow.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(Theme.ink4)
+            Text(written)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            TrashIconButton(
+                help: "Remove replacement",
+                accessibilityLabel: "Remove replacement \(heard)",
+                action: onRemove
+            )
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+private struct WordChip: View {
+    let word: String
+    let onRemove: () -> Void
+    @State private var hoveringRemove = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Text(word)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(hoveringRemove ? Theme.ink : Theme.ink3)
+                    .frame(width: 14, height: 14)
+                    .background(hoveringRemove ? Theme.fillHover : Theme.fill, in: Circle())
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveringRemove = $0 }
+            .help("Remove \(word)")
+            .accessibilityLabel("Remove \(word)")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 2)
+        .padding(.vertical, 1)
+        .background(Theme.sheet, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.ruleStrong, lineWidth: 0.5))
+    }
+}
+
+// MARK: - History
+
+private struct HistoryPage: View {
+    @ObservedObject var app: AppController
+    @State private var copiedID: UUID?
+    @State private var copyResetTask: Task<Void, Never>?
+    @State private var confirmClear = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if !app.failedRecordings.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionCaption(
+                        title: "Unsent recordings",
+                        trailing: "\(app.failedRecordings.count) saved"
+                    )
+                    VStack(spacing: 0) {
+                        ForEach(Array(app.failedRecordings.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { Hairline(inset: 14) }
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        StatusDot(tone: .caution, size: 7)
+                                        Text(LatencyFormat.seconds(fromMs: item.audioDurationMs))
+                                            .font(Theme.text(13, .semibold))
+                                            .foregroundStyle(Theme.ink)
+                                        Text(formatTimestamp(item.timestamp))
+                                            .font(Theme.text(11.5))
+                                            .foregroundStyle(Theme.ink3)
+                                    }
+                                    Text(item.errorMessage)
+                                        .font(Theme.text(11.5))
+                                        .foregroundStyle(Theme.ink3)
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .layoutPriority(1)
+                                Spacer(minLength: 8)
+                                Button {
+                                    app.retryFailedRecording(item)
+                                } label: {
+                                    Label("Retry & Copy", systemImage: "arrow.clockwise")
+                                        .fixedSize()
+                                }
+                                .buttonStyle(.kakeibo(.primary, compact: true))
+                                .fixedSize()
+                                .disabled(app.isTranscribing || app.isRecording)
+
+                                TrashIconButton(
+                                    help: "Delete saved recording",
+                                    accessibilityLabel: "Delete saved recording"
+                                ) {
+                                    app.dismissFailedRecording(item)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                        }
+                    }
+                    .accentSheetSurface(Theme.warn)
+                }
+            }
+
+            if app.history.isEmpty {
+                SheetCard(padding: 24) {
+                    VStack(spacing: 8) {
+                        IconTile(symbol: "waveform", tint: Theme.indigo, size: 40)
+                        Text("No dictations yet")
+                            .font(Theme.rounded(17, .bold))
+                            .foregroundStyle(Theme.ink)
+                            .padding(.top, 2)
+                        Text("Hold or tap \(app.hotkeyPreset.shortLabel) to dictate. Each take lands here.")
+                            .font(Theme.text(12.5))
+                            .foregroundStyle(Theme.ink3)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                SheetCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            StatBlock(label: "Dictations", value: "\(app.history.count)")
+                            StatBlock(label: "Median", value: "\(median(app.history.map(\.totalMs)) ?? 0)", unit: "ms")
+                            StatBlock(label: "Fastest", value: "\(app.history.map(\.totalMs).min() ?? 0)", unit: "ms")
+                            StatBlock(
+                                label: "Median speed",
+                                value: LatencyFormat.multiplier(medianDouble(app.history.compactMap(\.realtimeFactor)))
+                            )
+                        }
+                        LatencyBarChart(entries: app.history, height: 44)
+                        HStack {
+                            ChartLegend()
+                            Spacer()
+                            Button("Clear History") {
+                                confirmClear = true
+                            }
+                            .buttonStyle(.kakeibo(.danger, compact: true))
+                            .fixedSize()
+                            .confirmationDialog(
+                                "Clear all dictation history?",
+                                isPresented: $confirmClear
+                            ) {
+                                Button("Clear History", role: .destructive) { app.clearHistory() }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("Transcripts on this Mac are deleted. Unsent recordings are kept.")
+                            }
+                        }
+                    }
+                }
+
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(app.history.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 { Hairline(inset: 14) }
+                        HistoryRow(entry: entry, copied: copiedID == entry.id) {
+                            app.copyToPasteboard(entry.text)
+                            copiedID = entry.id
+                            copyResetTask?.cancel()
+                            copyResetTask = Task {
+                                try? await Task.sleep(for: .seconds(1.4))
+                                guard !Task.isCancelled else { return }
+                                if copiedID == entry.id { copiedID = nil }
+                            }
+                        }
+                    }
+                }
+                // Keep the hover fill of the first and last rows inside the corners.
+                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
+                .sheetSurface()
+            }
+        }
+    }
+}
+
+private func formatTimestamp(_ date: Date) -> String {
+    if Calendar.current.isDateInToday(date) {
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+    return date.formatted(date: .abbreviated, time: .shortened)
+}
+
+private struct HistoryRow: View {
+    let entry: TranscriptEntry
+    let copied: Bool
+    let onCopy: () -> Void
+    @State private var hovering = false
+
+    private var metadataLine: String {
+        var parts = ["\(entry.inferMs) ms \(entry.engineLabel)"]
+        if !entry.isLocal {
+            parts.append("\(entry.networkMs) ms net")
+        }
+        parts.append(LatencyFormat.seconds(fromMs: entry.audioDurationMs))
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        Button(action: onCopy) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(formatTimestamp(entry.timestamp))
+                        .font(Theme.text(11.5, .medium))
+                        .foregroundStyle(Theme.ink3)
+                    Text("· \(entry.backendLabel)")
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.ink3)
+                    Spacer()
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(Theme.text(11.5, .semibold))
+                        .foregroundStyle(Theme.indigo)
+                        .opacity(copied || hovering ? 1 : 0)
+                }
+                Text(entry.text)
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    LatencyPill(entry: entry)
+                    Text(metadataLine)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.ink3)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(hovering ? Theme.fill.opacity(0.55) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Click to copy")
+    }
+}

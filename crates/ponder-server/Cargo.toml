@@ -1,0 +1,12 @@
+[package]
+name = "ponder-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+ponder-core = { path = "../ponder-core" }
+scriptrs = { version = "0.5.1", features = ["cuda", "long-form"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
