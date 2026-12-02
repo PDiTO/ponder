@@ -39,67 +39,49 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
 /// Paper canvas, a floating sheet sidebar, and sheet cards for content.
 ///
-/// A dedicated top strip of paper matches the measured macOS title-bar height so
-/// the traffic lights sit cleanly above the rounded sidebar card and never collide
-/// with scrolled content.
+/// The window has no `.fullSizeContentView`, so this view starts below the native
+/// (transparent, paper-coloured) title bar and can never draw over the traffic lights.
 struct SettingsView: View {
     @ObservedObject var app: AppController
     @State private var section: SettingsSection = .engine
-    @State private var titleBarHeight: CGFloat = 34
 
     var body: some View {
-        let layout = ZStack {
-            Theme.paper.ignoresSafeArea()
+        ZStack {
+            Theme.paper
 
-            VStack(spacing: 0) {
-                // Title-bar spacer: never hit-testable, so the traffic lights always get the click.
-                Color.clear
-                    .frame(height: titleBarHeight)
-                    .allowsHitTesting(false)
+            HStack(alignment: .top, spacing: 0) {
+                SettingsSidebar(app: app, section: $section)
+                    .frame(width: 184)
+                    .padding(.top, 4)
+                    .padding(.leading, 12)
+                    .padding(.bottom, 12)
 
-                HStack(alignment: .top, spacing: 0) {
-                    SettingsSidebar(app: app, section: $section)
-                        .frame(width: 184)
-                        .padding(.top, 4)
-                        .padding(.leading, 12)
-                        .padding(.bottom, 12)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        pageHeader
 
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            pageHeader
-
-                            switch section {
-                            case .engine: EnginePage(app: app)
-                            case .audio: AudioPage(app: app)
-                            case .vocabulary: VocabularyPage(app: app)
-                            case .history: HistoryPage(app: app)
-                            }
+                        switch section {
+                        case .engine: EnginePage(app: app)
+                        case .audio: AudioPage(app: app)
+                        case .vocabulary: VocabularyPage(app: app)
+                        case .history: HistoryPage(app: app)
                         }
-                        .padding(.top, 6)
-                        .padding(.leading, 20)
-                        .padding(.trailing, 22)
-                        .padding(.bottom, 24)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .id(section)
-                    .clipped()
+                    .padding(.top, 6)
+                    .padding(.leading, 20)
+                    .padding(.trailing, 22)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .id(section)
+                .clipped()
             }
-            .ignoresSafeArea(.container, edges: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .background(SettingsWindowHelper(titleBarHeight: $titleBarHeight))
         .frame(minWidth: 700, idealWidth: 740, minHeight: 520, idealHeight: 560)
         .onAppear {
             app.refreshPermissions(prompt: false)
             app.refreshAudioDevices()
-        }
-
-        if #available(macOS 15.0, *) {
-            layout
-                .containerBackground(Theme.paper, for: .window)
-        } else {
-            layout
         }
     }
 
@@ -119,66 +101,6 @@ struct SettingsView: View {
                 .foregroundStyle(Theme.ink3)
         }
         .padding(.horizontal, 2)
-    }
-}
-
-/// Reads the actual macOS title-bar height via public AppKit geometry and matches
-/// the window backing color to `Theme.paper` so live resizes never flash system grey.
-private struct SettingsWindowHelper: NSViewRepresentable {
-    @Binding var titleBarHeight: CGFloat
-
-    final class ProbeView: NSView {
-        var onMeasure: ((CGFloat) -> Void)?
-        private var lastReportedHeight: CGFloat = 0
-
-        /// Measurement-only background view spanning the window; never claim mouse events.
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            configureAndMeasure()
-        }
-
-        override func layout() {
-            super.layout()
-            configureAndMeasure()
-        }
-
-        private func configureAndMeasure() {
-            guard let window else { return }
-            if !window.titlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = true
-            }
-            if window.backgroundColor !== Theme.paperNSColor {
-                window.backgroundColor = Theme.paperNSColor
-            }
-            let raw = window.frame.height - window.contentLayoutRect.height
-            let measured = max(34, raw.isFinite ? raw : 34)
-            if abs(measured - lastReportedHeight) > 0.5 {
-                lastReportedHeight = measured
-                onMeasure?(measured)
-            }
-        }
-    }
-
-    func makeNSView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        bind(view)
-        return view
-    }
-
-    func updateNSView(_ nsView: ProbeView, context: Context) {
-        bind(nsView)
-    }
-
-    private func bind(_ view: ProbeView) {
-        view.onMeasure = { height in
-            DispatchQueue.main.async {
-                if abs(titleBarHeight - height) > 0.5 {
-                    titleBarHeight = height
-                }
-            }
-        }
     }
 }
 

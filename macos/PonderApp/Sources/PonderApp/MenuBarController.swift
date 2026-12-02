@@ -179,7 +179,12 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             hostingController.sizingOptions = [.minSize]
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 740, height: 560),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                // No `.fullSizeContentView`: SwiftPM links Ponder with `sdk 14.0` in its build
+                // version, so macOS 26+ gives it the legacy title bar, and there a full-size
+                // SwiftUI hosting view covers the traffic lights completely (verified with
+                // WindowServer captures). Keeping the content below the title bar makes that
+                // impossible; the transparent title bar shows the paper window background instead.
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
             )
@@ -187,6 +192,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             window.title = "Ponder Settings"
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
+            window.titlebarSeparatorStyle = .none
             window.backgroundColor = Theme.paperNSColor
             window.minSize = NSSize(width: 700, height: 520)
             window.setContentSize(NSSize(width: 740, height: 560))
