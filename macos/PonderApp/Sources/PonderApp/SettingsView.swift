@@ -1225,7 +1225,7 @@ private struct HistoryRow: View {
     var body: some View {
         Button(action: onCopy) {
             VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .center) {
                     Text(formatTimestamp(entry.timestamp))
                         .font(Theme.text(11.5, .medium))
                         .foregroundStyle(Theme.ink3)
@@ -1233,10 +1233,19 @@ private struct HistoryRow: View {
                         .font(Theme.text(11.5))
                         .foregroundStyle(Theme.ink3)
                     Spacer()
-                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(Theme.text(11.5, .semibold))
-                        .foregroundStyle(Theme.indigo)
-                        .opacity(copied || hovering ? 1 : 0)
+                    // Keep both labels laid out inside a fixed-height ZStack so swapping
+                    // `doc.on.doc` <-> `checkmark` never shifts row height.
+                    ZStack(alignment: .trailing) {
+                        Label("Copied", systemImage: "checkmark")
+                            .opacity(copied ? 1 : 0)
+                            .accessibilityHidden(!copied)
+                        Label("Copy", systemImage: "doc.on.doc")
+                            .opacity(!copied && hovering ? 1 : 0)
+                            .accessibilityHidden(copied || !hovering)
+                    }
+                    .font(Theme.text(11.5, .semibold))
+                    .foregroundStyle(Theme.indigo)
+                    .frame(height: 16)
                 }
                 Text(entry.text)
                     .font(Theme.text(13))
