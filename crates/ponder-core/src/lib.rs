@@ -5,6 +5,9 @@ use std::path::Path;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+mod cleanup;
+pub use cleanup::{CleanupMode, cleanup_fast};
+
 pub const SERVICE_ID: &str = "ponder-asr";
 pub const SAMPLE_RATE: u32 = 16_000;
 
@@ -282,6 +285,18 @@ pub fn is_effectively_silent(samples: &[f32]) -> bool {
     rms < 0.0015
 }
 
+/// Apply optional deterministic text cleanup followed by the user's vocabulary rules.
+/// Running cleanup first lets custom vocabulary words and aliases have final say.
+pub fn apply_post_processing(raw: &str, mode: CleanupMode, vocab: &VocabNormalizer) -> String {
+    match mode {
+        CleanupMode::Off => vocab.apply(raw),
+        CleanupMode::Fast => {
+            let cleaned = cleanup_fast(raw);
+            vocab.apply(&cleaned)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub ok: bool,
@@ -364,5 +379,23 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!((out[0] - 0.5).abs() < 1e-4);
         assert!((out[1] + 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn post_processing_runs_cleanup_before_vocab() {
+        let mut cfg = VocabConfig::default();
+        cfg.words = vec!["T3 Code".into(), "ClickHouse".into()];
+        cfg.aliases.insert("pondicor".into(), "ponder-core".into());
+        let norm = VocabNormalizer::from_config(&cfg);
+
+        let raw = "Um, let's test T three code with pondicor v zero point two on click house.";
+        assert_eq!(
+            apply_post_processing(raw, CleanupMode::Off, &norm),
+            "Um, let's test T three code with ponder-core v zero point two on ClickHouse."
+        );
+        assert_eq!(
+            apply_post_processing(raw, CleanupMode::Fast, &norm),
+            "Let's test T3 Code with ponder-core v0.2 on ClickHouse."
+        );
     }
 }

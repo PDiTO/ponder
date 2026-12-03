@@ -28,6 +28,36 @@ enum BackendMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum CleanupMode: String, CaseIterable, Identifiable, Codable {
+    case off
+    case fast
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .off: return "Off"
+        case .fast: return "Fast"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .off: return "text.alignleft"
+        case .fast: return "bolt"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .off:
+            return "Raw transcript plus your Vocabulary words and replacements."
+        case .fast:
+            return "Deterministic rules (< 1 ms): versions (v0.2.0), numbers (120, 0.2), codes (T3456), and filler words."
+        }
+    }
+}
+
 enum HotkeyPreset: String, CaseIterable, Identifiable, Codable {
     case optionCommand
     case rightOption

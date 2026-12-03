@@ -399,6 +399,19 @@ private struct EnginePage: View {
             .animation(.easeOut(duration: 0.18), value: app.showLocalDownloadPrompt)
 
             VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Text cleanup")
+                SheetCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        CleanupSwitcher(app: app)
+                        Text(app.cleanupMode.detail)
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.ink3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
                 SectionCaption(title: "Local model", trailing: "Optional")
                 LocalModelCard(app: app)
             }

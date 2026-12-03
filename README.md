@@ -21,6 +21,7 @@ Ponder is a native SwiftUI/AppKit menu-bar dictation app backed by NVIDIA **Para
 - **Focus-safe paste:** Captures your active app and Accessibility target before transcription. If you switch windows while waiting, Ponder keeps the transcript in History instead of pasting into the wrong app. Your clipboard is restored automatically after pasting, and `⇧⌘V` re-pastes your last dictation anytime without touching the clipboard.
 - **Zero-loss recovery:** If a network or transcription request fails, the raw 16 kHz audio clip is saved locally for 7 days so you can retry with one click.
 - **Per-app mic pinning:** Pin a dedicated desk mic (e.g. Wave XLR) so Bluetooth headsets stay in A2DP stereo and never drop into low-quality HFP call mode.
+- **Fast deterministic text cleanup:** Optional < 1 ms post-processing in `ponder-core` (enabled by default, toggleable under **Settings -> Engine -> Text cleanup**) converts spoken versions (`v0.2.0`), decimals (`0.2`), alphanumeric codes (`T3`, `T3456`, `M5 Max`, `RTX 2080 Ti`), numbers 10+ (`120`, `1,000`), percentages (`50%`), technical units (`35 ms`), and strips hesitation fillers (`um`, `uh`) before custom Vocabulary rules run.
 
 ### Measured latency (M5 Max Mac Studio + RTX 2080 Ti over Tailscale)
 
@@ -39,7 +40,7 @@ You can run Ponder standalone on any Apple Silicon Mac (macOS 14+). Everything s
 
 ### Install from GitHub Releases
 
-1. Download `Ponder-v0.1.0-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page.
+1. Download `Ponder-v0.2.0-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page.
 2. Unzip and move `Ponder.app` into `/Applications/`.
 3. Because release builds are ad-hoc signed (not notarized with Apple), clear the quarantine attribute once before opening:
    ```bash
@@ -141,7 +142,7 @@ When running in **Network** mode, edits push immediately to `PUT /v1/vocab` on t
 ## Server API
 
 - `GET /health`: Server status, host name, engine, model, and vocab counts
-- `POST /v1/transcribe`: Raw `audio/pcm` (16 kHz mono s16le) or `audio/wav` returning JSON with `text`, `raw_text`, and per-stage `timings_ms`
+- `POST /v1/transcribe`: Raw `audio/pcm` (16 kHz mono s16le) or `audio/wav` returning JSON with `text`, `raw_text`, and per-stage `timings_ms` (optional `?cleanup=off|fast` and `?raw=true`)
 - `POST /v1/audio/transcriptions`: OpenAI Whisper-compatible multipart endpoint
 - `GET /v1/vocab` & `PUT /v1/vocab`: Read and update shared `words` and `aliases`
 
