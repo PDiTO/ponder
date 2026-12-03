@@ -33,8 +33,18 @@ echo "==> Packaging zip for Apple notarization..."
 rm -f "$SUBMIT_ZIP" "$ZIP_PATH"
 ditto -c -k --keepParent "$APP_BUNDLE" "$SUBMIT_ZIP"
 
-echo "==> Submitting to Apple notarytool (profile: $NOTARY_PROFILE)..."
-xcrun notarytool submit "$SUBMIT_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+echo "==> Submitting to Apple notarytool..."
+if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+    xcrun notarytool submit "$SUBMIT_ZIP" \
+        --apple-id "$APPLE_ID" \
+        --team-id "$APPLE_TEAM_ID" \
+        --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+        --wait
+else
+    xcrun notarytool submit "$SUBMIT_ZIP" \
+        --keychain-profile "$NOTARY_PROFILE" \
+        --wait
+fi
 
 echo "==> Stapling notarization ticket to Ponder.app..."
 xcrun stapler staple "$APP_BUNDLE"
