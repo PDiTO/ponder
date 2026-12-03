@@ -1,0 +1,10 @@
+[Unit]
+Description=Ponder ASR socket (starts ponder-server on the first connection)
+
+[Socket]
+# systemd owns the port, so connections that arrive while ponder-server is
+# stopped, starting or exiting on idle wait in the queue instead of failing.
+ListenStream=0.0.0.0:8765
+
+[Install]
+WantedBy=sockets.target

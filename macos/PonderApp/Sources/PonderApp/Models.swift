@@ -137,6 +137,10 @@ struct HealthResponse: Codable, Equatable {
     let vocab_words: Int
     let vocab_aliases: Int
     let load_s: Double
+    /// Whether the model was in memory at the last health check. Missing from older servers.
+    let model_loaded: Bool?
+    /// Minutes without dictation before the server frees GPU memory; 0 = never. Missing from older servers.
+    let idle_minutes: Int?
 }
 
 struct TimingsMs: Codable, Equatable {

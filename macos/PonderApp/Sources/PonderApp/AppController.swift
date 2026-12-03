@@ -542,6 +542,12 @@ final class AppController: ObservableObject {
         }
         if playSounds { sounds.playStart() }
         if showOverlayHUD { hud.update(.listening) }
+        // After mic, chime and HUD so it never delays them. If the server freed its GPU memory
+        // while idle, it reloads the model (~1 s) while the user is still speaking.
+        if backendMode == .network, let base = client.normalizeBaseURL(serverURL) {
+            let client = self.client
+            Task { await client.warm(baseURL: base) }
+        }
         return true
     }
 

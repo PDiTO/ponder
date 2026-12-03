@@ -307,7 +307,18 @@ pub struct HealthResponse {
     pub model: String,
     pub vocab_words: usize,
     pub vocab_aliases: usize,
+    /// Seconds the last model load took; 0 until the model has loaded.
     pub load_s: f64,
+    /// Whether the model is in memory right now.
+    #[serde(default = "default_true")]
+    pub model_loaded: bool,
+    /// Minutes without dictation before the server exits to free GPU memory; 0 = never.
+    #[serde(default)]
+    pub idle_minutes: u64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

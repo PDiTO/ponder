@@ -88,6 +88,16 @@ final class TranscriptionClient {
         }
     }
 
+    /// Tells the server a dictation is starting so a server that freed its GPU memory while idle
+    /// can reload the model while the user is still speaking. Errors are ignored: the real
+    /// transcription request reports any problem.
+    func warm(baseURL: URL) async {
+        var req = URLRequest(url: baseURL.appendingPathComponent("v1/warm"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3
+        _ = try? await session.data(for: req)
+    }
+
     func postPCM16(
         _ pcm16: Data,
         baseURL: URL,

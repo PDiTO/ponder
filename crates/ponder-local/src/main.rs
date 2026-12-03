@@ -293,6 +293,8 @@ mod macos {
             vocab_words: words,
             vocab_aliases: aliases,
             load_s: state.load_s,
+            model_loaded: true,
+            idle_minutes: 0,
         })
     }
 
