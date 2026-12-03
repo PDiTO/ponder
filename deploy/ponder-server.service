@@ -1,15 +1,20 @@
 [Unit]
 Description=Ponder ASR CUDA transcription server (Parakeet TDT v3)
-After=network-online.target tailscaled.service
+After=network-online.target tailscaled.service ponder-server.socket
 Wants=network-online.target
+Requires=ponder-server.socket
 
 [Service]
 Type=simple
 Environment=LD_LIBRARY_PATH=/usr/local/cuda/lib64
-Environment=PONDER_BIND=0.0.0.0:8765
+# Minutes with no dictation before the server exits and frees GPU memory.
+# The socket starts it again on the next request (~1 s model load).
+# 0 = never exit: the model loads at startup and stays in GPU memory.
+Environment=PONDER_IDLE_MINUTES=15
 ExecStart=%h/.local/bin/ponder-server
 Restart=on-failure
 RestartSec=2
 
 [Install]
 WantedBy=default.target
+Also=ponder-server.socket

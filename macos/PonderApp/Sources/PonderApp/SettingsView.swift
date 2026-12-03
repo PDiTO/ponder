@@ -381,6 +381,16 @@ private struct EnginePage: View {
                                     .fixedSize()
                             }
                             healthRow
+                            if let idle = app.endpointStatus.health?.idle_minutes {
+                                Text(
+                                    idle > 0
+                                        ? "Server frees GPU memory after \(idle) min without dictation and reloads it when you start speaking."
+                                        : "Server keeps the model in GPU memory."
+                                )
+                                .font(Theme.text(11))
+                                .foregroundStyle(Theme.ink3)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
 
                         Hairline()

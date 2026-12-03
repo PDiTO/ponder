@@ -83,10 +83,17 @@ On first run, `ponder-server` downloads the Parakeet TDT 0.6B v3 weights into `~
 
 ```bash
 mkdir -p ~/.config/systemd/user
-cp deploy/ponder-server.service ~/.config/systemd/user/ponder-server.service
+cp deploy/ponder-server.socket deploy/ponder-server.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now ponder-server.service
+systemctl --user enable --now ponder-server.socket
+systemctl --user enable ponder-server.service
 ```
+
+systemd owns port 8765 and starts `ponder-server` when a request arrives. After 15 minutes without dictation the server exits, which frees all of its GPU memory. The Mac sends `POST /v1/warm` the moment you press the hotkey, so the model reloads (about 1 s) while you're still speaking. Connections that arrive while the server is starting or exiting wait in the socket's queue instead of failing.
+
+To change the timeout, edit `PONDER_IDLE_MINUTES` in `~/.config/systemd/user/ponder-server.service`, then run `systemctl --user daemon-reload && systemctl --user restart ponder-server`. Set it to `0` to keep the model loaded all the time, as earlier versions did.
+
+To free the GPU right away, run `systemctl --user stop ponder-server`. The next dictation starts it again.
 
 Check health:
 
@@ -98,7 +105,8 @@ Environment variables supported by `ponder-server`:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PONDER_BIND` | `0.0.0.0:8765` | Bind address and port |
+| `PONDER_IDLE_MINUTES` | `15` under systemd, `0` otherwise | Minutes without dictation before the server exits to free GPU memory. `0` keeps the model loaded. Only works with `ponder-server.socket`, which restarts the server on the next request. |
+| `PONDER_BIND` | `0.0.0.0:8765` | Bind address and port when not started by `ponder-server.socket` |
 | `PONDER_MODELS_DIR` | `~/.cache/ponder` | Directory for downloaded Parakeet weights |
 | `PONDER_VOCAB` | `~/.config/ponder/vocab.json` | Shared vocabulary JSON file |
 
@@ -136,7 +144,8 @@ When running in **Network** mode, edits push immediately to `PUT /v1/vocab` on t
 
 ## Server API
 
-- `GET /health`: Server status, host name, engine, model, and vocab counts
+- `GET /health`: Server status, host name, engine, model, vocab counts, `model_loaded` and `idle_minutes`. Never loads the model.
+- `POST /v1/warm`: Resets the idle timer and starts loading the model in the background if it isn't loaded. Returns immediately.
 - `POST /v1/transcribe`: Raw `audio/pcm` (16 kHz mono s16le) or `audio/wav` returning JSON with `text`, `raw_text`, and per-stage `timings_ms` (optional `?cleanup=off|fast` and `?raw=true`)
 - `POST /v1/audio/transcriptions`: OpenAI Whisper-compatible multipart endpoint
 - `GET /v1/vocab` & `PUT /v1/vocab`: Read and update shared `words` and `aliases`
@@ -155,6 +164,7 @@ macos/
   assets/          AppIcon.svg, AppIcon-1024.png, MenuBarIcon.svg
   build-app.sh     Assembles and signs macos/build/Ponder.app
 deploy/
+  ponder-server.socket
   ponder-server.service
 ```
 
