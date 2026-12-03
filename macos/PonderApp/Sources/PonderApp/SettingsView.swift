@@ -80,6 +80,7 @@ struct SettingsView: View {
         .frame(minWidth: 700, idealWidth: 740, minHeight: 520, idealHeight: 560)
         .onAppear {
             app.refreshPermissions(prompt: false)
+            app.refreshLaunchAtLogin()
             app.refreshAudioDevices()
         }
     }
@@ -730,6 +731,50 @@ private struct AudioPage: View {
                             isOn: $app.showOverlayHUD
                         )
                         .padding(.horizontal, 14)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Startup")
+                SheetCard(padding: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ToggleRow(
+                            title: "Open at login",
+                            detail: "Starts quietly in the menu bar when you sign in.",
+                            verticalPadding: 11,
+                            isOn: Binding(
+                                get: { app.launchAtLogin },
+                                set: { app.setLaunchAtLogin($0) }
+                            )
+                        )
+                        .padding(.horizontal, 14)
+
+                        if app.launchAtLoginRequiresApproval {
+                            Hairline(inset: 14)
+                            HStack(spacing: 10) {
+                                Text("Allow Ponder under System Settings -> Login Items to finish enabling.")
+                                    .font(Theme.text(12))
+                                    .foregroundStyle(Theme.ink3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                Button("Open Login Items") {
+                                    app.openLoginItemsSettings()
+                                }
+                                .buttonStyle(.kakeibo(.secondary, compact: true))
+                                .fixedSize()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                        } else if let err = app.launchAtLoginError {
+                            Hairline(inset: 14)
+                            Text(err)
+                                .font(Theme.text(12))
+                                .foregroundStyle(Theme.loss)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                        }
                     }
                 }
             }

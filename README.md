@@ -40,7 +40,7 @@ You can run Ponder standalone on any Apple Silicon Mac (macOS 14+). Everything s
 
 ### Install from GitHub Releases
 
-1. Download `Ponder-v0.2.0-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page.
+1. Download `Ponder-v0.2.1-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page.
 2. Unzip and move `Ponder.app` into `/Applications/`.
 3. Because release builds are ad-hoc signed (not notarized with Apple), clear the quarantine attribute once before opening:
    ```bash

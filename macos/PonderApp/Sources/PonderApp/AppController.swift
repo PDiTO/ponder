@@ -3,6 +3,7 @@ import AVFoundation
 import Combine
 import CoreAudio
 import Foundation
+import ServiceManagement
 
 enum CapturePhase: Equatable {
     case idle
@@ -82,6 +83,9 @@ final class AppController: ObservableObject {
     @Published private(set) var capturePhase: CapturePhase = .idle
     @Published var accessibilityGranted = false
     @Published var microphoneGranted = false
+    @Published private(set) var launchAtLogin = false
+    @Published private(set) var launchAtLoginRequiresApproval = false
+    @Published private(set) var launchAtLoginError: String?
     @Published var inputDevices: [AudioDeviceInfo] = []
     @Published var lastError: String?
     /// Shown when the user picks Local before the Core ML model is on disk.
@@ -174,6 +178,8 @@ final class AppController: ObservableObject {
         }
 
         refreshPermissions(prompt: false)
+        configureDefaultLaunchAtLoginIfNeeded()
+        refreshLaunchAtLogin()
         refreshAudioDevices()
         installAudioDeviceListener()
         localModels.refreshStatus()
@@ -192,6 +198,7 @@ final class AppController: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshPermissions(prompt: false)
+                self?.refreshLaunchAtLogin()
             }
         }
 
@@ -400,6 +407,60 @@ final class AppController: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    // MARK: - Open at login
+
+    private func configureDefaultLaunchAtLoginIfNeeded() {
+        let key = "ponder.didConfigureLaunchAtLogin"
+        let ud = UserDefaults.standard
+        guard !ud.bool(forKey: key) else { return }
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        if SMAppService.mainApp.status == .notRegistered {
+            do {
+                try SMAppService.mainApp.register()
+                ud.set(true, forKey: key)
+            } catch {
+                // Leave unset so moving the app to /Applications and relaunching can retry once.
+            }
+        } else {
+            ud.set(true, forKey: key)
+        }
+    }
+
+    func refreshLaunchAtLogin() {
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            launchAtLogin = true
+            launchAtLoginRequiresApproval = false
+        case .requiresApproval:
+            launchAtLogin = true
+            launchAtLoginRequiresApproval = true
+        case .notRegistered, .notFound:
+            launchAtLogin = false
+            launchAtLoginRequiresApproval = false
+        @unknown default:
+            launchAtLogin = false
+            launchAtLoginRequiresApproval = false
+        }
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLoginError = nil
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            launchAtLoginError = error.localizedDescription
+        }
+        refreshLaunchAtLogin()
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 
     func refreshAudioDevices() {
