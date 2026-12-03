@@ -79,24 +79,48 @@ cat > "$CONTENTS/Info.plist" << 'EOF'
 </plist>
 EOF
 
+ENTITLEMENTS="$ROOT_DIR/macos/Ponder.entitlements"
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
 if [ -z "$SIGN_IDENTITY" ]; then
-    # Prefer an installed Apple Development certificate so macOS preserves Accessibility permission across rebuilds.
-    SIGN_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep "Apple Development:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
+    # Prefer Developer ID Application (public releases + notarization), then Apple Development (local dev).
+    SIGN_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep "Developer ID Application:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
+    if [ -z "$SIGN_IDENTITY" ] && [ "${REQUIRE_DEVELOPER_ID:-0}" != "1" ]; then
+        SIGN_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep "Apple Development:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
+    fi
 fi
+
+if [ "${REQUIRE_DEVELOPER_ID:-0}" = "1" ] && [[ "$SIGN_IDENTITY" != "Developer ID Application:"* ]]; then
+    echo "ERROR: No 'Developer ID Application' certificate found in the keychain." >&2
+    echo "Create one in Xcode -> Settings -> Accounts -> Manage Certificates -> + -> Developer ID Application." >&2
+    exit 1
+fi
+
+sign_bundle() {
+    local identity="$1"
+    if [[ "$identity" == "Developer ID Application:"* ]]; then
+        # Hardened Runtime + secure timestamp required for Apple notarization (sign inside-out).
+        codesign --force --options runtime --timestamp --sign "$identity" "$CONTENTS/Helpers/ponder-local"
+        codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$identity" "$APP_BUNDLE"
+    else
+        codesign --force --sign "$identity" "$CONTENTS/Helpers/ponder-local"
+        codesign --force --sign "$identity" "$APP_BUNDLE"
+    fi
+}
 
 if [ -n "$SIGN_IDENTITY" ]; then
     echo "==> Trying codesign with: $SIGN_IDENTITY"
-    if codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/Helpers/ponder-local" 2>/dev/null \
-       && codesign --force --sign "$SIGN_IDENTITY" "$APP_BUNDLE" 2>/dev/null; then
+    if sign_bundle "$SIGN_IDENTITY" 2>/dev/null; then
         echo "==> Signed with $SIGN_IDENTITY"
+    elif [ "${REQUIRE_DEVELOPER_ID:-0}" = "1" ]; then
+        echo "ERROR: Failed to sign with '$SIGN_IDENTITY' (is your login keychain unlocked?)." >&2
+        exit 1
     else
         echo "==> Keychain locked (e.g. over SSH), falling back to ad-hoc signature"
         codesign --force --sign - "$CONTENTS/Helpers/ponder-local"
         codesign --force --sign - "$APP_BUNDLE"
     fi
 else
-    echo "==> Ad-hoc signing Ponder.app (run locally with an Apple Development cert to preserve Accessibility across rebuilds)"
+    echo "==> Ad-hoc signing Ponder.app (install a Developer ID or Apple Development cert to preserve Accessibility across rebuilds)"
     codesign --force --sign - "$CONTENTS/Helpers/ponder-local"
     codesign --force --sign - "$APP_BUNDLE"
 fi
