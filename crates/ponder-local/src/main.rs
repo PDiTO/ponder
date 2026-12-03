@@ -21,8 +21,9 @@ mod macos {
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use ponder_core::{
-        HealthResponse, SAMPLE_RATE, SERVICE_ID, TimingsMs, TranscribeResponse, VocabConfig,
-        VocabNormalizer, decode_pcm16_le, decode_wav_f32, is_effectively_silent,
+        CleanupMode, HealthResponse, SAMPLE_RATE, SERVICE_ID, TimingsMs, TranscribeResponse,
+        VocabConfig, VocabNormalizer, apply_post_processing, decode_pcm16_le, decode_wav_f32,
+        is_effectively_silent,
     };
     use scriptrs::{LongFormTranscriptionPipeline, ModelBundle, ModelManager, ParakeetDeployment};
     use serde::{Deserialize, Serialize};
@@ -48,6 +49,8 @@ mod macos {
     struct TranscribeQuery {
         #[serde(default)]
         raw: bool,
+        #[serde(default)]
+        cleanup: CleanupMode,
     }
 
     struct AppState {
@@ -372,7 +375,8 @@ mod macos {
         let text = if query.raw {
             raw_text.clone()
         } else {
-            state.vocab.read().unwrap().1.apply(&raw_text)
+            let guard = state.vocab.read().unwrap();
+            apply_post_processing(&raw_text, query.cleanup, &guard.1)
         };
         let t_post = Instant::now();
 

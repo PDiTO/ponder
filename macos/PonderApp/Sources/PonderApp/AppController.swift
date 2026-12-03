@@ -43,6 +43,11 @@ final class AppController: ObservableObject {
             UserDefaults.standard.set(autoFallbackToLocal, forKey: "ponder.autoFallback")
         }
     }
+    @Published var cleanupMode: CleanupMode {
+        didSet {
+            UserDefaults.standard.set(cleanupMode.rawValue, forKey: "ponder.cleanupMode")
+        }
+    }
     @Published var hotkeyPreset: HotkeyPreset {
         didSet {
             UserDefaults.standard.set(hotkeyPreset.rawValue, forKey: "ponder.hotkeyPreset")
@@ -118,6 +123,7 @@ final class AppController: ObservableObject {
             backendMode = storedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .local : .network
         }
         autoFallbackToLocal = ud.object(forKey: "ponder.autoFallback") as? Bool ?? true
+        cleanupMode = CleanupMode(rawValue: ud.string(forKey: "ponder.cleanupMode") ?? "") ?? .fast
         hotkeyPreset = HotkeyPreset(rawValue: ud.string(forKey: "ponder.hotkeyPreset") ?? "") ?? .optionCommand
         pasteLastHotkeyPreset = PasteLastHotkeyPreset(rawValue: ud.string(forKey: "ponder.pasteLastHotkeyPreset") ?? "") ?? .shiftCommandV
         inputDeviceUID = ud.string(forKey: "ponder.inputDeviceUID") ?? ""
@@ -643,6 +649,7 @@ final class AppController: ObservableObject {
     }
 
     private func dispatchTranscription(pcm16: Data) async throws -> (TranscribeResponse, String) {
+        let cleanup = cleanupMode
         switch backendMode {
         case .network:
             let epGen = endpointGeneration
@@ -650,7 +657,7 @@ final class AppController: ObservableObject {
                 throw TranscriptionError.invalidEndpoint("Invalid server URL")
             }
             do {
-                let resp = try await client.postPCM16(pcm16, baseURL: base, timeout: 6.0)
+                let resp = try await client.postPCM16(pcm16, baseURL: base, timeout: 6.0, cleanup: cleanup)
                 if endpointGeneration == epGen {
                     switch endpointStatus {
                     case .error, .unknown:
@@ -667,7 +674,7 @@ final class AppController: ObservableObject {
                 if autoFallbackToLocal && localModels.isInstalled && !localModels.isRemoving {
                     if showOverlayHUD { hud.update(.transcribing("local fallback")) }
                     let localURL = try await localModels.ensureHelperRunning()
-                    let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0)
+                    let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0, cleanup: cleanup)
                     return (resp, "local fallback")
                 }
                 throw error
@@ -680,7 +687,7 @@ final class AppController: ObservableObject {
                 )
             }
             let localURL = try await localModels.ensureHelperRunning()
-            let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0)
+            let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0, cleanup: cleanup)
             return (resp, "local")
         }
     }

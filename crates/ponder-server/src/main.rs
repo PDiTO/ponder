@@ -8,8 +8,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ponder_core::{
-    HealthResponse, SAMPLE_RATE, SERVICE_ID, TimingsMs, TranscribeResponse, VocabConfig,
-    VocabNormalizer, decode_pcm16_le, decode_wav_f32, is_effectively_silent,
+    CleanupMode, HealthResponse, SAMPLE_RATE, SERVICE_ID, TimingsMs, TranscribeResponse,
+    VocabConfig, VocabNormalizer, apply_post_processing, decode_pcm16_le, decode_wav_f32,
+    is_effectively_silent,
 };
 use scriptrs::{LongFormTranscriptionPipeline, ModelBundle, ParakeetDeployment};
 use serde::Deserialize;
@@ -28,6 +29,8 @@ struct AppState {
 struct TranscribeQuery {
     #[serde(default)]
     raw: bool,
+    #[serde(default)]
+    cleanup: CleanupMode,
 }
 
 fn default_vocab_path() -> PathBuf {
@@ -87,6 +90,7 @@ async fn run_inference(
     t_start: Instant,
     t_decode: Instant,
     raw_only: bool,
+    cleanup: CleanupMode,
 ) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
     let audio_duration_ms = ((samples.len() as f64 / SAMPLE_RATE as f64) * 1000.0).round() as u64;
     let ms = |a: Instant, b: Instant| ((b - a).as_secs_f64() * 100_000.0).round() / 100.0;
@@ -122,7 +126,7 @@ async fn run_inference(
         raw_text.clone()
     } else {
         let guard = state.vocab.read().unwrap();
-        guard.1.apply(&raw_text)
+        apply_post_processing(&raw_text, cleanup, &guard.1)
     };
     let t_post = Instant::now();
 
@@ -171,7 +175,7 @@ async fn transcribe_binary(
     };
     let t_decode = Instant::now();
 
-    run_inference(state, samples, t_start, t_decode, query.raw).await
+    run_inference(state, samples, t_start, t_decode, query.raw, query.cleanup).await
 }
 
 /// OpenAI-style multipart endpoint for curl / tooling compatibility.
@@ -182,18 +186,38 @@ async fn transcribe_multipart(
 ) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
     let t_start = Instant::now();
     let mut file_bytes: Option<Vec<u8>> = None;
+    let mut cleanup = query.cleanup;
 
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
     {
-        if field.name() == Some("file") {
-            let data = field
-                .bytes()
-                .await
-                .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-            file_bytes = Some(data.to_vec());
+        match field.name() {
+            Some("file") => {
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+                file_bytes = Some(data.to_vec());
+            }
+            Some("cleanup") => {
+                let val = field
+                    .text()
+                    .await
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+                cleanup = match val.trim().to_ascii_lowercase().as_str() {
+                    "off" => CleanupMode::Off,
+                    "fast" => CleanupMode::Fast,
+                    other => {
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            format!("Unknown cleanup mode '{other}' (expected off or fast)"),
+                        ));
+                    }
+                };
+            }
+            _ => {}
         }
     }
 
@@ -212,7 +236,7 @@ async fn transcribe_multipart(
     };
     let t_decode = Instant::now();
 
-    run_inference(state, samples, t_start, t_decode, query.raw).await
+    run_inference(state, samples, t_start, t_decode, query.raw, cleanup).await
 }
 
 #[tokio::main]

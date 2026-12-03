@@ -88,8 +88,18 @@ final class TranscriptionClient {
         }
     }
 
-    func postPCM16(_ pcm16: Data, baseURL: URL, timeout: TimeInterval) async throws -> TranscribeResponse {
-        var req = URLRequest(url: baseURL.appendingPathComponent("v1/transcribe"))
+    func postPCM16(
+        _ pcm16: Data,
+        baseURL: URL,
+        timeout: TimeInterval,
+        cleanup: CleanupMode = .fast
+    ) async throws -> TranscribeResponse {
+        let endpoint = baseURL.appendingPathComponent("v1/transcribe")
+        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+        components?.queryItems = [URLQueryItem(name: "cleanup", value: cleanup.rawValue)]
+        let url = components?.url ?? endpoint
+
+        var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = timeout
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")

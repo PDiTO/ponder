@@ -528,6 +528,44 @@ struct ModeSwitcher: View {
     }
 }
 
+/// Segmented Off / Fast switcher for post-ASR text cleanup (ready for a future Smart segment).
+struct CleanupSwitcher: View {
+    @ObservedObject var app: AppController
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(CleanupMode.allCases) { mode in
+                let active = app.cleanupMode == mode
+                Button {
+                    app.cleanupMode = mode
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: mode.symbolName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(mode.shortLabel)
+                            .font(Theme.text(12.5, active ? .semibold : .medium))
+                    }
+                    .foregroundStyle(active ? Theme.ink : Theme.ink3)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background {
+                        if active {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Theme.segThumb)
+                                .shadow(color: .black.opacity(0.10), radius: 1.5, y: 1)
+                        }
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Theme.fill, in: RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+    }
+}
+
 /// Inline prompt shown when the user picks Local before the Core ML model is installed.
 struct LocalDownloadPrompt: View {
     @ObservedObject var app: AppController
