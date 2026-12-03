@@ -416,9 +416,15 @@ final class AppController: ObservableObject {
         let ud = UserDefaults.standard
         guard !ud.bool(forKey: key) else { return }
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        ud.set(true, forKey: key)
         if SMAppService.mainApp.status == .notRegistered {
-            try? SMAppService.mainApp.register()
+            do {
+                try SMAppService.mainApp.register()
+                ud.set(true, forKey: key)
+            } catch {
+                // Leave unset so moving the app to /Applications and relaunching can retry once.
+            }
+        } else {
+            ud.set(true, forKey: key)
         }
     }
 
