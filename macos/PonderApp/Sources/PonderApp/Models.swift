@@ -53,7 +53,7 @@ enum CleanupMode: String, CaseIterable, Identifiable, Codable {
         case .off:
             return "Raw transcript plus your Vocabulary words and replacements."
         case .fast:
-            return "Deterministic rules (< 1 ms): versions (v0.2.0), decimals (0.2), codes (T3), and filler words."
+            return "Deterministic rules (< 1 ms): versions (v0.2.0), numbers (120, 0.2), codes (T3456), and filler words."
         }
     }
 }

@@ -380,51 +380,71 @@ fn parse_single_token_u64(word: &str, allow_oh: bool) -> Option<u64> {
     None
 }
 
+fn scale_word_value(lower: &str) -> Option<u64> {
+    match lower {
+        "thousand" => Some(1_000),
+        "million" => Some(1_000_000),
+        "billion" => Some(1_000_000_000),
+        _ => None,
+    }
+}
+
 /// Parse a spoken/numeric integer starting at `tokens[start]`, returning `(value, tokens_consumed)`.
-/// Supports `0..999_999` including `"twenty five"`, `"six hundred"`, `"three hundred twenty four"`,
-/// `"two hundred and fifty"`, `"sixteen thousand"`.
+/// Supports up to billions including `"twenty five"`, `"one hundred and twenty"`,
+/// `"six hundred"`, `"one thousand"`, `"two million five hundred thousand"`, `"one million"`.
 fn parse_integer(tokens: &[Token], start: usize, allow_oh: bool) -> Option<(u64, usize)> {
     if start >= tokens.len() {
         return None;
     }
 
-    // Parse 0..999 chunk.
-    let (first_chunk, first_len) = parse_under_1000(tokens, start, allow_oh)?;
-    let mut total = first_chunk;
-    let mut consumed = first_len;
+    let (mut pending_chunk, mut consumed) = parse_under_1000(tokens, start, allow_oh)?;
+    let mut total: u64 = 0;
+    let mut last_scale: u64 = u64::MAX;
 
-    // Optional "thousand" multiplier if first_chunk in 1..=999.
-    if (1..=999).contains(&first_chunk) {
-        let next_idx = start + consumed;
-        if next_idx < tokens.len()
-            && tokens[start + consumed - 1].can_join_next(&tokens[next_idx])
-            && tokens[next_idx].word.eq_ignore_ascii_case("thousand")
+    loop {
+        if !(1..=999).contains(&pending_chunk) {
+            break;
+        }
+        let scale_idx = start + consumed;
+        if scale_idx >= tokens.len()
+            || !tokens[scale_idx - 1].can_join_next(&tokens[scale_idx])
         {
-            total = first_chunk * 1000;
-            consumed += 1;
+            break;
+        }
+        let scale_lower = tokens[scale_idx].word.to_ascii_lowercase();
+        let Some(scale) = scale_word_value(&scale_lower) else {
+            break;
+        };
+        if scale >= last_scale {
+            break;
+        }
 
-            let mut rem_idx = start + consumed;
-            let mut skipped_and = false;
-            if rem_idx < tokens.len()
-                && tokens[rem_idx - 1].can_join_next(&tokens[rem_idx])
-                && tokens[rem_idx].word.eq_ignore_ascii_case("and")
-            {
-                rem_idx += 1;
-                skipped_and = true;
-            }
-            if rem_idx < tokens.len() && tokens[rem_idx - 1].can_join_next(&tokens[rem_idx]) {
-                if let Some((rem, rem_len)) = parse_under_1000(tokens, rem_idx, false) {
-                    if rem < 1000 {
-                        total += rem;
-                        consumed = (rem_idx - start) + rem_len;
-                    }
-                } else if skipped_and {
-                    // Don't consume trailing "and" if no number followed it.
+        total = total.checked_add(pending_chunk.checked_mul(scale)?)?;
+        consumed += 1;
+        last_scale = scale;
+        pending_chunk = 0;
+
+        // Optional "[and] <under_1000>" after the scale word.
+        let mut rem_idx = start + consumed;
+        if rem_idx < tokens.len()
+            && tokens[rem_idx - 1].can_join_next(&tokens[rem_idx])
+            && tokens[rem_idx].word.eq_ignore_ascii_case("and")
+        {
+            rem_idx += 1;
+        }
+        if rem_idx < tokens.len() && tokens[rem_idx - 1].can_join_next(&tokens[rem_idx]) {
+            if let Some((rem, rem_len)) = parse_under_1000(tokens, rem_idx, false) {
+                if rem < 1000 {
+                    pending_chunk = rem;
+                    consumed = (rem_idx - start) + rem_len;
+                    continue;
                 }
             }
         }
+        break;
     }
 
+    total = total.checked_add(pending_chunk)?;
     Some((total, consumed))
 }
 
@@ -535,6 +555,77 @@ fn parse_code_number(tokens: &[Token], start: usize) -> Option<(String, usize)> 
     // 4. General integer (including "two hundred" -> "200", "four" -> "4", "4090" -> "4090").
     let (v, len) = parse_integer(tokens, start, false)?;
     Some((v.to_string(), len))
+}
+
+/// Parse digits following a single code letter (e.g. "T three four five six" -> "3456",
+/// "P zero one" -> "01", "T three" -> "3", "T twenty eighty" -> "2080").
+fn parse_letter_code_digits(tokens: &[Token], start: usize) -> Option<(String, usize)> {
+    if start >= tokens.len() {
+        return None;
+    }
+
+    // 1. Consecutive single-digit words/numerals (2..=8 digits): "three four five six" -> "3456".
+    if let Some(d0) = single_digit_value(&tokens[start].word, false) {
+        let mut s = d0.to_string();
+        let mut len = 1;
+        while len < 8 {
+            let idx = start + len;
+            if idx >= tokens.len() || !tokens[idx - 1].can_join_next(&tokens[idx]) {
+                break;
+            }
+            let w = tokens[idx].word.as_str();
+            if w.eq_ignore_ascii_case("one") {
+                if let Some(after) = tokens.get(idx + 1) {
+                    let after_l = after.word.to_ascii_lowercase();
+                    if matches!(
+                        after_l.as_str(),
+                        "of" | "more" | "other" | "thing" | "time" | "day" | "way"
+                    ) {
+                        break;
+                    }
+                }
+            }
+            if let Some(d) = single_digit_value(w, true) {
+                s.push_str(&d.to_string());
+                len += 1;
+            } else {
+                break;
+            }
+        }
+        if len >= 2 {
+            return Some((s, len));
+        }
+    }
+
+    // 2. Pair/hundreds/general code number ("three" -> "3", "twelve" -> "12", "twenty eighty" -> "2080").
+    let (code, len) = parse_code_number(tokens, start)?;
+    if code.len() <= 6 {
+        Some((code, len))
+    } else {
+        None
+    }
+}
+
+fn format_prose_number(val: u64) -> String {
+    // Keep 2001..=2099 unformatted since spoken "two thousand twenty six" is almost always a year.
+    if (2001..=2099).contains(&val) || val < 1_000 {
+        return val.to_string();
+    }
+    let digits = val.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn span_has_spoken_word(tokens: &[Token], start: usize, end_inclusive: usize) -> bool {
+    tokens[start..=end_inclusive]
+        .iter()
+        .any(|t| !t.word.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_numeric_dotted_literal(word: &str) -> bool {
@@ -823,32 +914,6 @@ fn is_always_digit_unit(lower: &str) -> bool {
     )
 }
 
-fn is_large_number_time_unit(lower: &str) -> bool {
-    matches!(
-        lower,
-        "sec"
-            | "secs"
-            | "second"
-            | "seconds"
-            | "min"
-            | "mins"
-            | "minute"
-            | "minutes"
-            | "hr"
-            | "hrs"
-            | "hour"
-            | "hours"
-            | "day"
-            | "days"
-            | "week"
-            | "weeks"
-            | "month"
-            | "months"
-            | "year"
-            | "years"
-    )
-}
-
 fn is_number_like_token(tok: &Token) -> bool {
     if tok.word.is_empty() {
         return false;
@@ -1018,7 +1083,8 @@ fn normalize_structured_tokens(tokens: Vec<Token>) -> Vec<Token> {
         }
 
         // 3. Single letter + number -> joined alphanumeric code:
-        // "T three" -> "T3", "M five Max" -> "M5 Max", "P zero" -> "P0", "S three" -> "S3", "F twelve" -> "F12"
+        // "T three" -> "T3", "T three four five six" -> "T3456", "M five Max" -> "M5 Max",
+        // "P zero" -> "P0", "S three" -> "S3", "F twelve" -> "F12"
         if let Some(letter) = is_single_code_letter(&tokens[i].word) {
             let is_mul_x = matches!(letter, 'x' | 'X')
                 && out.last().is_some_and(is_number_like_token);
@@ -1033,13 +1099,11 @@ fn normalize_structured_tokens(tokens: Vec<Token>) -> Vec<Token> {
                     i = end + 1;
                     continue;
                 }
-                if let Some((n, len)) = parse_integer(&tokens, i + 1, false) {
-                    if n <= 9999 {
-                        let end = i + len;
-                        out.push(merge_range(&tokens, i, end, format!("{upper}{n}")));
-                        i = end + 1;
-                        continue;
-                    }
+                if let Some((digits, len)) = parse_letter_code_digits(&tokens, i + 1) {
+                    let end = i + len;
+                    out.push(merge_range(&tokens, i, end, format!("{upper}{digits}")));
+                    i = end + 1;
+                    continue;
                 }
             }
         }
@@ -1087,11 +1151,40 @@ fn normalize_structured_tokens(tokens: Vec<Token>) -> Vec<Token> {
             continue;
         }
 
-        // 6. Spoken integer + "percent" OR + technical/time unit:
+        // 6a. "a hundred/thousand/million" when followed by "percent" or a technical unit:
+        // "a hundred percent" -> "100%", "a hundred milliseconds" -> "100 milliseconds"
+        if tokens[i].word.eq_ignore_ascii_case("a")
+            && i + 2 < tokens.len()
+            && tokens[i].can_join_next(&tokens[i + 1])
+            && tokens[i + 1].can_join_next(&tokens[i + 2])
+        {
+            let scale_val = match tokens[i + 1].word.to_ascii_lowercase().as_str() {
+                "hundred" => Some(100u64),
+                "thousand" => Some(1_000u64),
+                "million" => Some(1_000_000u64),
+                _ => None,
+            };
+            if let Some(val) = scale_val {
+                let unit_lower = tokens[i + 2].word.to_ascii_lowercase();
+                if unit_lower == "percent" {
+                    out.push(merge_range(&tokens, i, i + 2, format!("{val}%")));
+                    i += 3;
+                    continue;
+                }
+                if is_always_digit_unit(&unit_lower) {
+                    out.push(merge_range(&tokens, i, i + 1, val.to_string()));
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+
+        // 6b. Spoken integer + "percent", + technical unit, OR standalone >= 10:
         // "fifty percent" -> "50%"
         // "thirty five milliseconds" -> "35 milliseconds"
-        // "six hundred megabytes" -> "600 megabytes"
-        // "fifteen seconds" -> "15 seconds" (small 1..9 prose time units stay words)
+        // "One hundred and twenty." -> "120."
+        // "One hundred, one thousand, one million." -> "100, 1,000, 1,000,000."
+        // Small prose numbers 1..9 stay words unless paired with percent or a technical unit.
         if let Some((val, len)) = parse_integer(&tokens, i, false) {
             let end = i + len - 1;
             if end + 1 < tokens.len() && tokens[end].can_join_next(&tokens[end + 1]) {
@@ -1101,13 +1194,16 @@ fn normalize_structured_tokens(tokens: Vec<Token>) -> Vec<Token> {
                     i = end + 2;
                     continue;
                 }
-                if is_always_digit_unit(&unit_lower)
-                    || (val >= 10 && is_large_number_time_unit(&unit_lower))
-                {
+                if is_always_digit_unit(&unit_lower) {
                     out.push(merge_range(&tokens, i, end, val.to_string()));
                     i = end + 1;
                     continue;
                 }
+            }
+            if val >= 10 && span_has_spoken_word(&tokens, i, end) {
+                out.push(merge_range(&tokens, i, end, format_prose_number(val)));
+                i = end + 1;
+                continue;
             }
         }
 
@@ -1231,6 +1327,11 @@ mod tests {
     fn alphanumeric_codes_and_tech_prefixes() {
         assert_eq!(cleanup_fast("T three"), "T3");
         assert_eq!(cleanup_fast("T 3"), "T3");
+        assert_eq!(cleanup_fast("T three point five"), "T3.5");
+        assert_eq!(cleanup_fast("T three four five six."), "T3456.");
+        assert_eq!(cleanup_fast("P zero one"), "P01");
+        assert_eq!(cleanup_fast("S three oh one"), "S301");
+        assert_eq!(cleanup_fast("T twenty eighty"), "T2080");
         assert_eq!(cleanup_fast("t three code"), "T3 code");
         assert_eq!(cleanup_fast("M five Max"), "M5 Max");
         assert_eq!(cleanup_fast("P zero bug"), "P0 bug");
@@ -1262,6 +1363,25 @@ mod tests {
         assert_eq!(cleanup_fast("sixteen kilohertz"), "16 kilohertz");
         assert_eq!(cleanup_fast("fifteen seconds"), "15 seconds");
         assert_eq!(cleanup_fast("a fifty percent chance"), "a 50% chance");
+        assert_eq!(cleanup_fast("a hundred percent"), "100%");
+        assert_eq!(cleanup_fast("a hundred milliseconds"), "100 milliseconds");
+    }
+
+    #[test]
+    fn standalone_numbers_ten_and_up() {
+        assert_eq!(cleanup_fast("One hundred and twenty."), "120.");
+        assert_eq!(
+            cleanup_fast("One hundred, one thousand, one million."),
+            "100, 1,000, 1,000,000."
+        );
+        assert_eq!(cleanup_fast("Twenty five people showed up."), "25 people showed up.");
+        assert_eq!(cleanup_fast("Two thousand five hundred."), "2,500.");
+        assert_eq!(cleanup_fast("Two million five hundred thousand."), "2,500,000.");
+        assert_eq!(cleanup_fast("In two thousand twenty six."), "In 2026.");
+        assert_eq!(cleanup_fast("One point five million users."), "1.5 million users.");
+        assert_eq!(cleanup_fast("Listening on port 8765."), "Listening on port 8765.");
+        assert_eq!(cleanup_fast("I told you a hundred times."), "I told you a hundred times.");
+        assert_eq!(cleanup_fast("It feels like a million years."), "It feels like a million years.");
     }
 
     #[test]
