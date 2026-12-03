@@ -40,15 +40,10 @@ You can run Ponder standalone on any Apple Silicon Mac (macOS 14+). Everything s
 
 ### Install from GitHub Releases
 
-1. Download `Ponder-v0.2.1-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page.
-2. Unzip and move `Ponder.app` into `/Applications/`.
-3. Because release builds are ad-hoc signed (not notarized with Apple), clear the quarantine attribute once before opening:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Ponder.app
-   open /Applications/Ponder.app
-   ```
-4. Click the Ponder menu bar icon and grant **Accessibility** (for the global hotkey and paste) and **Microphone**.
-5. Open **Settings -> Engine -> Local model** and click **Download** (~600 MB Parakeet TDT v3 Core ML model). The local helper loads on demand and uses 0 MB RAM when you switch to Network mode.
+1. Download `Ponder-v0.2.2-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page (Developer ID signed and Apple notarized).
+2. Unzip, move `Ponder.app` into `/Applications/`, and open it.
+3. Click the Ponder menu bar icon and grant **Accessibility** (for the global hotkey and paste) and **Microphone**. Permissions persist across future updates.
+4. Open **Settings -> Engine -> Local model** and click **Download** (~600 MB Parakeet TDT v3 Core ML model). The local helper loads on demand and uses 0 MB RAM when you switch to Network mode.
 
 ### Build the Mac app from source
 
