@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 mod cleanup;
 mod common_words;
 mod fuzzy;
+mod segment;
 pub use cleanup::{CleanupMode, cleanup_fast};
 
 use fuzzy::FuzzyMatcher;
+pub use segment::{PieceTranscript, split_at_pauses, transcribe_in_pieces};
 
 pub const SERVICE_ID: &str = "ponder-asr";
 pub const SAMPLE_RATE: u32 = 16_000;

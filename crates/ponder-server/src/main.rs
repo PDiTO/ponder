@@ -9,9 +9,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ponder_core::{
-    CleanupMode, HealthResponse, SAMPLE_RATE, SERVICE_ID, TimingsMs, TranscribeResponse,
-    VocabConfig, VocabNormalizer, apply_post_processing, decode_pcm16_le, decode_wav_f32,
-    is_effectively_silent,
+    CleanupMode, HealthResponse, PieceTranscript, SAMPLE_RATE, SERVICE_ID, TimingsMs,
+    TranscribeResponse, VocabConfig, VocabNormalizer, apply_post_processing, decode_pcm16_le,
+    decode_wav_f32, is_effectively_silent, transcribe_in_pieces,
 };
 use scriptrs::{LongFormTranscriptionPipeline, ModelBundle, ParakeetDeployment};
 use serde::{Deserialize, Serialize};
@@ -308,7 +308,14 @@ async fn run_inference(
             .expect("pipeline loaded by ensure_loaded")
             .lock()
             .unwrap();
-        pipe.run(&samples).map(|r| r.text.trim().to_string())
+        // Each piece runs as one model window; see ponder_core::split_at_pauses.
+        let max_piece = pipe.config().single_window_samples();
+        transcribe_in_pieces(&samples, max_piece, |piece| {
+            pipe.run(piece).map(|r| PieceTranscript {
+                last_word_end_s: r.tokens.last().map(|t| t.end),
+                text: r.text,
+            })
+        })
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
