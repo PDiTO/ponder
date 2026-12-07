@@ -9,6 +9,13 @@ pub enum CleanupMode {
     Fast,
 }
 
+impl CleanupMode {
+    /// Whether near misses of Vocabulary words are fixed too. Off only applies the exact rules.
+    pub fn fuzzy_vocabulary(self) -> bool {
+        !matches!(self, CleanupMode::Off)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Token {
     leading_ws: String,

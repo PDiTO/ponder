@@ -138,6 +138,8 @@ Both run in Rust right after transcription on the server and on the local Core M
 | **Words** | Proper nouns, camelCase, acronyms, dotted or hyphenated names. Ponder auto-generates spoken variants. | `AVAudioEngine` fixes `"av audio engine"` and `"a v audio engine"`; `whisper.cpp` fixes `"whisper dot cpp"` |
 | **Replacements** | Phonetic mishearings or shorthand (`heard -> written`). Overrides auto-generated Word rules. | `rtx 2080 t` -> `RTX 2080 Ti`, `p dito` -> `PDiTO` |
 
+With **Text cleanup** on, Words also fix close mishearings of up to three spoken words, so `Tailscale` fixes `"tail skale"` and `Parakeet` fixes `"parakete"`. To stay safe this only applies to Words of six or more letters, needs the heard text to sound alike and be one or two letters off, and never rewrites an ordinary English word (`Ponder` leaves `"wonder"` alone); Replacements always match exactly.
+
 When running in **Network** mode, edits push immediately to `PUT /v1/vocab` on the server and pull automatically on startup, wake, or refresh across your other Macs. Edits made in **Local** mode stay queued and push automatically when you connect to a server.
 
 ---
