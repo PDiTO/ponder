@@ -6,14 +6,14 @@ needs a list of them. The list comes from SCOWL (Spell Checker Oriented Word
 Lists, http://wordlist.aspell.net/), release 2020.12.07, whose licence allows
 copying and redistribution with its copyright notice (see SCOWL-LICENSE.txt).
 SCOWL is the word list behind most open-source spell checkers, and its size
-levels are documented, so "common" has a clear meaning: level 60 is the size
-SCOWL recommends for spell checking. Level 50 let rare-but-real words such as
-"combiner" and "pecker" be fuzzy matched to Vocabulary terms; level 70 adds 45%
-more data to block words that seldom come up in speech.
+levels are documented, so "common" has a clear meaning. Level 60 is the size
+SCOWL recommends for spell checking, but it still let real words such as
+"pounder" and "flitter" be fuzzy matched to the Vocabulary terms Ponder and
+Flutter, so the list uses level 70.
 
 What goes in:
   - English, American, British (-ise and -ize) and common variant spellings,
-    including capitalised words, proper names and contractions, up to level 60.
+    including capitalised words, proper names and contractions, up to level 70.
   - Lowercased, apostrophes removed, ASCII letters only, 5 letters or more.
     Fuzzy matching never considers a span shorter than 6 letters and treats
     any shorter token as common, so shorter words would only cost space.
@@ -32,7 +32,7 @@ import os
 import re
 import sys
 
-LEVEL = 60
+LEVEL = 70
 SPELLINGS = ("english", "american", "british", "british_z", "variant_1")
 KINDS = ("words", "upper", "contractions", "proper-names")
 

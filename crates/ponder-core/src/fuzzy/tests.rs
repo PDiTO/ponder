@@ -257,3 +257,13 @@ fn ordinary_prose_has_zero_fuzzy_rewrites() {
         norm.apply(&cleaned)
     );
 }
+
+#[test]
+fn rarer_real_words_are_not_rewritten() {
+    // These are in SCOWL level 70 but not level 60, and each is one edit from a term.
+    let mut cfg = VocabConfig::default();
+    cfg.words = ["Ponder", "Flutter"].iter().map(|s| s.to_string()).collect();
+    let norm = VocabNormalizer::from_config(&cfg);
+    let text = "A quarter pounder and a flitter of wings.";
+    assert_eq!(norm.apply_fuzzy(text), text);
+}

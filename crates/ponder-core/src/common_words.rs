@@ -3,14 +3,15 @@
 //!
 //! Sources, both embedded with `include_str!`:
 //! - `data/english-words.txt`: SCOWL (Spell Checker Oriented Word Lists) 2020.12.07,
-//!   English/American/British words, proper names and contractions up to size 60,
-//!   5+ letters (102k words). SCOWL is the list behind most open-source spell
+//!   English/American/British words, proper names and contractions up to size 70,
+//!   5+ letters (143k words). SCOWL is the list behind most open-source spell
 //!   checkers, its licence permits redistribution with its copyright notice
 //!   (`data/SCOWL-LICENSE.txt`), and its size levels give "common" a documented
-//!   meaning. Size 60 is the size SCOWL recommends for spell checkers. A bigger list
-//!   blocks more near misses, which is the safe direction; size 50 still let real words
-//!   like "combiner" through, and size 70 costs 45% more for words rarely spoken.
-//!   The file is front-coded (see `data/build_english_words.py`): 460 KB instead of 950 KB.
+//!   meaning. A bigger list blocks more near misses, which is the safe direction.
+//!   Size 60, the size SCOWL recommends for spell checkers, still let real words be
+//!   rewritten ("pounder" to `Ponder`, "flitter" to `Flutter`), so the list goes one
+//!   size up. The file is front-coded (see
+//!   `data/build_english_words.py`) and is 667 KB.
 //! - `data/software-words.txt`: our own list of software and chat words SCOWL lacks
 //!   ("refactor", "localhost", "kubectl"), so a developer's prose is protected too.
 //!
