@@ -208,6 +208,15 @@ struct TranscriptEntry: Identifiable, Codable, Equatable {
     /// Everything outside the server's own work: upload, Tailscale hops, response.
     let networkMs: Int
     let audioDurationMs: Int
+    /// The server's transcript before cleanup (`raw_text`). Missing from older entries.
+    let rawText: String?
+    /// The cleanup mode requested for this take (`CleanupMode.rawValue`). Stored as a plain string
+    /// so an unknown future mode never stops `history.json` from loading.
+    let cleanupMode: String?
+    /// WAV file name in `recordings/`, set only once the file is on disk. Nil when no audio was kept.
+    var audioFileName: String?
+    /// Size of that WAV file in bytes, used for the audio budget without touching the disk.
+    var audioBytes: Int?
 
     init(
         id: UUID = UUID(),
@@ -217,7 +226,11 @@ struct TranscriptEntry: Identifiable, Codable, Equatable {
         totalMs: Int,
         inferMs: Int,
         networkMs: Int,
-        audioDurationMs: Int
+        audioDurationMs: Int,
+        rawText: String? = nil,
+        cleanupMode: String? = nil,
+        audioFileName: String? = nil,
+        audioBytes: Int? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -227,6 +240,28 @@ struct TranscriptEntry: Identifiable, Codable, Equatable {
         self.inferMs = inferMs
         self.networkMs = networkMs
         self.audioDurationMs = audioDurationMs
+        self.rawText = rawText
+        self.cleanupMode = cleanupMode
+        self.audioFileName = audioFileName
+        self.audioBytes = audioBytes
+    }
+
+    var hasAudio: Bool { audioFileName != nil }
+
+    /// Bytes this entry's audio counts against the budget. Falls back to an estimate from the
+    /// duration (16 kHz mono 16-bit = 32 bytes per ms, plus the WAV header) if the size is missing.
+    var audioBudgetBytes: Int {
+        guard hasAudio else { return 0 }
+        if let audioBytes { return max(0, audioBytes) }
+        return WAVFile.headerSize + max(0, audioDurationMs) * 32
+    }
+
+    /// The same entry with its audio reference removed; the transcript is untouched.
+    func withoutAudio() -> TranscriptEntry {
+        var copy = self
+        copy.audioFileName = nil
+        copy.audioBytes = nil
+        return copy
     }
 
     var isLocal: Bool { backend.hasPrefix("local") }

@@ -1211,6 +1211,8 @@ private struct HistoryPage: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
+
+                AudioRetentionCard(app: app)
             } else {
                 SheetCard {
                     VStack(alignment: .leading, spacing: 12) {
@@ -1239,30 +1241,111 @@ private struct HistoryPage: View {
                                 Button("Clear History", role: .destructive) { app.clearHistory() }
                                 Button("Cancel", role: .cancel) {}
                             } message: {
-                                Text("Transcripts on this Mac are deleted. Unsent recordings are kept.")
+                                Text("Transcripts and their audio on this Mac are deleted. Unsent recordings are kept.")
                             }
                         }
                     }
                 }
 
+                AudioRetentionCard(app: app)
+
                 LazyVStack(spacing: 0) {
                     ForEach(Array(app.history.enumerated()), id: \.element.id) { index, entry in
                         if index > 0 { Hairline(inset: 14) }
-                        HistoryRow(entry: entry, copied: copiedID == entry.id) {
-                            app.copyToPasteboard(entry.text)
-                            copiedID = entry.id
-                            copyResetTask?.cancel()
-                            copyResetTask = Task {
-                                try? await Task.sleep(for: .seconds(1.4))
-                                guard !Task.isCancelled else { return }
-                                if copiedID == entry.id { copiedID = nil }
-                            }
-                        }
+                        HistoryRow(
+                            entry: entry,
+                            copied: copiedID == entry.id,
+                            onCopy: {
+                                app.copyToPasteboard(entry.text)
+                                copiedID = entry.id
+                                copyResetTask?.cancel()
+                                copyResetTask = Task {
+                                    try? await Task.sleep(for: .seconds(1.4))
+                                    guard !Task.isCancelled else { return }
+                                    if copiedID == entry.id { copiedID = nil }
+                                }
+                            },
+                            onRevealAudio: entry.hasAudio ? { app.revealAudio(for: entry) } : nil
+                        )
                     }
                 }
                 // Keep the hover fill of the first and last rows inside the corners.
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
                 .sheetSurface()
+            }
+        }
+    }
+}
+
+/// The "Keep audio" switch and the size of what is saved, under the History stats.
+private struct AudioRetentionCard: View {
+    @ObservedObject var app: AppController
+    @State private var offerDeleteOnDisable = false
+    @State private var confirmDelete = false
+
+    private var savedSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(app.savedAudioBytes), countStyle: .file)
+    }
+
+    private var budgetSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(HistoryStore.audioBudgetBytes), countStyle: .file)
+    }
+
+    var body: some View {
+        SheetCard(padding: 0) {
+            VStack(spacing: 0) {
+                ToggleRow(
+                    title: "Keep audio for \(HistoryStore.retentionDays) days",
+                    detail: "Saves each dictation as a WAV on this Mac, next to its transcript. Up to \(budgetSize); the oldest audio goes first.",
+                    verticalPadding: 11,
+                    isOn: Binding(
+                        get: { app.keepAudio },
+                        set: { newValue in
+                            app.keepAudio = newValue
+                            if !newValue && app.savedAudioBytes > 0 {
+                                offerDeleteOnDisable = true
+                            }
+                        }
+                    )
+                )
+                .padding(.horizontal, 14)
+                .confirmationDialog(
+                    "Delete the audio already saved?",
+                    isPresented: $offerDeleteOnDisable
+                ) {
+                    Button("Delete Audio", role: .destructive) { app.deleteSavedAudio() }
+                    Button("Keep Until It Expires", role: .cancel) {}
+                } message: {
+                    Text("New dictations won't save audio. \(savedSize) is saved from earlier dictations. Transcripts stay either way.")
+                }
+
+                if app.savedAudioBytes > 0 {
+                    Hairline(inset: 14)
+                    SettingRow(
+                        title: "Saved audio",
+                        detail: "\(savedSize) of \(budgetSize)",
+                        verticalPadding: 9
+                    ) {
+                        HStack(spacing: 6) {
+                            Button("Show in Finder") { app.revealRecordingsFolder() }
+                                .buttonStyle(.kakeibo(.secondary, compact: true))
+                                .fixedSize()
+                            Button("Delete") { confirmDelete = true }
+                                .buttonStyle(.kakeibo(.danger, compact: true))
+                                .fixedSize()
+                                .confirmationDialog(
+                                    "Delete all saved audio?",
+                                    isPresented: $confirmDelete
+                                ) {
+                                    Button("Delete Audio", role: .destructive) { app.deleteSavedAudio() }
+                                    Button("Cancel", role: .cancel) {}
+                                } message: {
+                                    Text("Deletes \(savedSize) of recordings. Transcripts stay in History.")
+                                }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
             }
         }
     }
@@ -1279,6 +1362,8 @@ private struct HistoryRow: View {
     let entry: TranscriptEntry
     let copied: Bool
     let onCopy: () -> Void
+    /// Set only when the entry has saved audio.
+    var onRevealAudio: (() -> Void)?
     @State private var hovering = false
 
     private var metadataLine: String {
@@ -1328,6 +1413,8 @@ private struct HistoryRow: View {
                         .foregroundStyle(Theme.ink3)
                         .lineLimit(1)
                 }
+                // Room for the audio button, which sits outside the row's copy button.
+                .padding(.trailing, onRevealAudio == nil ? 0 : 30)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -1337,5 +1424,42 @@ private struct HistoryRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help("Click to copy")
+        .overlay(alignment: .bottomTrailing) {
+            if let onRevealAudio {
+                RevealAudioButton(action: onRevealAudio)
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 8)
+            }
+        }
+        .contextMenu {
+            Button("Copy Text", action: onCopy)
+            if let onRevealAudio {
+                Button("Show Audio in Finder", action: onRevealAudio)
+            }
+        }
+    }
+}
+
+/// Marks a History entry that has saved audio; click to select the WAV in Finder.
+private struct RevealAudioButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "waveform")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovering ? Theme.indigo : Theme.ink3)
+                .frame(width: 24, height: 22)
+                .background(
+                    hovering ? Theme.indigo.opacity(0.10) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Show audio in Finder")
+        .accessibilityLabel("Show audio in Finder")
     }
 }

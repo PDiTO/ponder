@@ -70,6 +70,11 @@ final class AppController: ObservableObject {
     @Published var playSounds: Bool {
         didSet { UserDefaults.standard.set(playSounds, forKey: "ponder.playSounds") }
     }
+    /// Saves the audio of each successful dictation next to its transcript for 7 days.
+    /// Turning it off stops new audio; what is already saved stays until it expires or is deleted.
+    @Published var keepAudio: Bool {
+        didSet { UserDefaults.standard.set(keepAudio, forKey: "ponder.keepAudio") }
+    }
     @Published var showOverlayHUD: Bool {
         didSet {
             UserDefaults.standard.set(showOverlayHUD, forKey: "ponder.showOverlayHUD")
@@ -133,6 +138,7 @@ final class AppController: ObservableObject {
         inputDeviceUID = ud.string(forKey: "ponder.inputDeviceUID") ?? ""
         playSounds = ud.object(forKey: "ponder.playSounds") as? Bool ?? true
         showOverlayHUD = ud.object(forKey: "ponder.showOverlayHUD") as? Bool ?? true
+        keepAudio = ud.object(forKey: "ponder.keepAudio") as? Bool ?? true
 
         vocabStore.setActiveEndpoint(client.normalizeBaseURL(serverURL))
 
@@ -210,6 +216,7 @@ final class AppController: ObservableObject {
             // Runs synchronously on the main thread right before exit; do not defer to a Task.
             MainActor.assumeIsolated {
                 self?.sounds.shutdown()
+                self?.historyStore.flushPendingWrites()
                 self?.localModels.stopHelper()
                 self?.localModels.cancelDownload()
             }
@@ -224,6 +231,7 @@ final class AppController: ObservableObject {
                 self?.refreshPermissions(prompt: false)
                 self?.refreshAudioDevices()
                 self?.historyStore.pruneExpired()
+                self?.historyStore.reconcileAudioFiles()
                 if self?.microphoneGranted == true {
                     self?.audio.prepare(preferredDeviceUID: self?.inputDeviceUID ?? "")
                 }
@@ -628,6 +636,28 @@ final class AppController: ObservableObject {
         historyStore.clearHistory()
     }
 
+    var savedAudioBytes: Int { historyStore.totalAudioBytes }
+
+    func deleteSavedAudio() {
+        historyStore.deleteAllAudio()
+    }
+
+    func revealAudio(for entry: TranscriptEntry) {
+        guard let url = historyStore.audioURL(for: entry) else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            // Deleted outside Ponder: drop the stale reference so the row stops offering it.
+            historyStore.reconcileAudioFiles()
+        }
+    }
+
+    func revealRecordingsFolder() {
+        let dir = historyStore.recordingsDir
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+
     private func safeMs(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
         let clamped = max(0, min(value, Double(Int.max / 2)))
@@ -644,7 +674,7 @@ final class AppController: ObservableObject {
         let start = CFAbsoluteTimeGetCurrent()
 
         do {
-            let (resp, usedBackend): (TranscribeResponse, String) = try await dispatchTranscription(pcm16: pcm16)
+            let (resp, usedBackend, cleanup) = try await dispatchTranscription(pcm16: pcm16)
             let totalMs = safeMs((CFAbsoluteTimeGetCurrent() - start) * 1000.0)
 
             if resp.skipped_silence || resp.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -657,6 +687,32 @@ final class AppController: ObservableObject {
                 return
             }
 
+            // Paste first. History, audio and every other disk write wait until the text has landed,
+            // so nothing added here can delay it.
+            let pasted: Bool
+            if shouldPaste {
+                if let focusTarget {
+                    pasted = PasteController.paste(resp.text, requiring: focusTarget)
+                } else {
+                    pasted = false
+                }
+            } else {
+                copyToPasteboard(resp.text)
+                pasted = true
+            }
+
+            if !pasted {
+                // Focus moved or could not be positively verified; keep transcript in History
+                // so the user can paste intentionally via ⇧⌘V or Copy without clobbering focus.
+                if showOverlayHUD {
+                    hud.update(.notice("Saved to History · focus changed"))
+                } else if playSounds {
+                    sounds.playError()
+                }
+            } else if showOverlayHUD {
+                hud.update(.done(totalMs: totalMs))
+            }
+
             let serverMs = safeMs(resp.timings_ms.server_total_ms)
             let inferMs = safeMs(resp.timings_ms.infer_ms)
             let entry = TranscriptEntry(
@@ -666,36 +722,20 @@ final class AppController: ObservableObject {
                 totalMs: totalMs,
                 inferMs: inferMs,
                 networkMs: max(0, totalMs - serverMs),
-                audioDurationMs: Int(clamping: resp.audio_duration_ms)
+                audioDurationMs: Int(clamping: resp.audio_duration_ms),
+                rawText: resp.raw_text,
+                cleanupMode: cleanup.rawValue
             )
-            let transcriptSaved = historyStore.addTranscript(entry)
-            if let failedItem, transcriptSaved {
-                historyStore.removeFailed(failedItem)
-            }
-
-            if shouldPaste {
-                let pasted: Bool
-                if let focusTarget {
-                    pasted = PasteController.paste(resp.text, requiring: focusTarget)
-                } else {
-                    pasted = false
+            // Both write on a background queue. The WAV comes from the in-memory samples, so a
+            // retried clip's audio lands in recordings/ even though its .pcm is removed once the
+            // transcript is safely on disk.
+            historyStore.addTranscript(entry, onSaved: failedItem.map { item in
+                { [weak self] saved in
+                    if saved { self?.historyStore.removeFailed(item) }
                 }
-                if !pasted {
-                    // Focus moved or could not be positively verified; keep transcript in History
-                    // so the user can paste intentionally via ⇧⌘V or Copy without clobbering focus.
-                    if showOverlayHUD {
-                        hud.update(.notice("Saved to History · focus changed"))
-                    } else if playSounds {
-                        sounds.playError()
-                    }
-                    return
-                }
-            } else {
-                copyToPasteboard(resp.text)
-            }
-
-            if showOverlayHUD {
-                hud.update(.done(totalMs: totalMs))
+            })
+            if keepAudio {
+                historyStore.saveAudio(pcm16, for: entry.id)
             }
         } catch {
             lastError = error.localizedDescription
@@ -715,7 +755,7 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func dispatchTranscription(pcm16: Data) async throws -> (TranscribeResponse, String) {
+    private func dispatchTranscription(pcm16: Data) async throws -> (TranscribeResponse, String, CleanupMode) {
         let cleanup = cleanupMode
         switch backendMode {
         case .network:
@@ -733,7 +773,7 @@ final class AppController: ObservableObject {
                         break
                     }
                 }
-                return (resp, LatencyFormat.shortHost(base.host ?? "network"))
+                return (resp, LatencyFormat.shortHost(base.host ?? "network"), cleanup)
             } catch {
                 if endpointGeneration == epGen {
                     endpointStatus = .error(error.localizedDescription)
@@ -742,7 +782,7 @@ final class AppController: ObservableObject {
                     if showOverlayHUD { hud.update(.transcribing("local fallback")) }
                     let localURL = try await localModels.ensureHelperRunning()
                     let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0, cleanup: cleanup)
-                    return (resp, "local fallback")
+                    return (resp, "local fallback", cleanup)
                 }
                 throw error
             }
@@ -755,7 +795,7 @@ final class AppController: ObservableObject {
             }
             let localURL = try await localModels.ensureHelperRunning()
             let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0, cleanup: cleanup)
-            return (resp, "local")
+            return (resp, "local", cleanup)
         }
     }
 

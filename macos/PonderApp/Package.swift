@@ -19,6 +19,13 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("ServiceManagement")
             ]
+        ),
+        // Pure logic only. Never construct HistoryStore here: it reads and prunes the real
+        // ~/Library/Application Support/Ponder of whoever runs the tests.
+        .testTarget(
+            name: "PonderAppTests",
+            dependencies: ["PonderApp"],
+            path: "Tests/PonderAppTests"
         )
     ]
 )
