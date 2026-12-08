@@ -1457,12 +1457,7 @@ private struct HistoryRow: View {
     }
 
     /// "12:04", or for a file that stopped early, "Incomplete · 4:10 of 12:04".
-    private var fileDetail: String {
-        if let at = entry.incompleteAtMs {
-            return "Incomplete · \(FileTranscription.position(at, of: entry.audioDurationMs))"
-        }
-        return FileTranscription.clock(entry.audioDurationMs)
-    }
+    private var fileDetail: String { entry.fileDetail }
 
     var body: some View {
         Button(action: onCopy) {
@@ -1541,8 +1536,9 @@ private struct HistoryRow: View {
     }
 }
 
-/// A transcribed file's name in a History row, shortened from the middle when long.
-private struct FileNamePill: View {
+/// A transcribed file's name, in a History row and the popover's Latest card, shortened from the
+/// middle when long.
+struct FileNamePill: View {
     let name: String
 
     var body: some View {

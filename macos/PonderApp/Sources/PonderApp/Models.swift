@@ -262,6 +262,15 @@ struct TranscriptEntry: Identifiable, Codable, Equatable {
     var isFile: Bool { sourceFileName != nil }
     var isIncomplete: Bool { incompleteAtMs != nil }
 
+    /// For a transcribed file, where a dictation shows its timing: the file's length, or how far an
+    /// incomplete one got ("Incomplete · 4:10 of 12:04").
+    var fileDetail: String {
+        if let at = incompleteAtMs {
+            return "Incomplete · \(FileTranscription.position(at, of: audioDurationMs))"
+        }
+        return FileTranscription.clock(audioDurationMs)
+    }
+
     /// What a History row shows. For a file, the start of the text with paragraph breaks removed:
     /// a few hundred characters fill the row's three lines, so an hour-long transcript costs a row
     /// no more than a dictation does.
