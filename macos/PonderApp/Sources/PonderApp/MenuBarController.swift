@@ -45,6 +45,9 @@ private final class PopoverHostingView<Content: View>: NSHostingView<Content> {
 /// Replaces SwiftUI's `MenuBarExtra(.window)`, which adds translucent top/bottom bands on macOS 27.
 @MainActor
 final class MenuBarController: NSObject, NSWindowDelegate {
+    /// Lets the HUD's diagnostics report whether Settings is open without holding a reference to it.
+    static let settingsWindowIdentifier = NSUserInterfaceItemIdentifier("PonderSettingsWindow")
+
     private let app: AppController
     private let statusItem: NSStatusItem
     private var popoverPanel: PopoverPanel?
@@ -189,6 +192,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
                 defer: false
             )
             window.contentViewController = hostingController
+            window.identifier = Self.settingsWindowIdentifier
             window.title = "Ponder Settings"
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
@@ -219,7 +223,9 @@ final class MenuBarController: NSObject, NSWindowDelegate {
         // lights as pale grey discs (~#ECEDF1) that vanish against the #F2F2F7 paper title strip.
         // While Settings is open, Ponder runs as a regular app: it activates, the red/yellow/green
         // lights render, and the Dock icon, ⌘-Tab and the Window ▸ Close (⌘W) menu all work.
-        // `windowWillClose` returns Ponder to a pure menu bar app.
+        // `windowWillClose` returns Ponder to a pure menu bar app. The dictation HUD does not depend
+        // on the policy: it is a nonactivating NSPanel, which may join other apps' full-screen Spaces
+        // either way, and it checks and logs its own visibility (see `OverlayHUDController`).
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }

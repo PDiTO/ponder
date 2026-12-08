@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 enum HUDState: Equatable {
@@ -8,6 +9,18 @@ enum HUDState: Equatable {
     case done(totalMs: Int)
     case notice(String)
     case error(String)
+
+    /// The case name only. Messages can quote errors, so logs never include them.
+    var kind: String {
+        switch self {
+        case .hidden: return "hidden"
+        case .listening: return "listening"
+        case .transcribing: return "transcribing"
+        case .done: return "done"
+        case .notice: return "notice"
+        case .error: return "error"
+        }
+    }
 }
 
 @MainActor
@@ -20,14 +33,30 @@ private final class HUDViewModel: ObservableObject {
 
 /// Fixed transparent floating panel that hosts a centered SwiftUI capsule.
 /// Generous vertical margin keeps the soft capsule shadow unclipped at all times.
+///
+/// After every show the controller checks, off the hot path, that the panel really reached the
+/// active Space. If it did not, it rebuilds the panel once and logs the facts needed to diagnose it
+/// (subsystem `dev.pdito.ponder`, category `hud`).
 @MainActor
 final class OverlayHUDController {
     private static let panelWidth: CGFloat = 360
     private static let panelHeight: CGFloat = 76
+    /// The window server reports a freshly ordered panel within ~10 ms, so a healthy show has
+    /// always settled by the time this check runs.
+    nonisolated private static let visibilityCheckDelay: Duration = .milliseconds(150)
+    private static let osLog = OSLog(subsystem: "dev.pdito.ponder", category: "hud")
+    private static let log = Logger(osLog)
 
     private let model = HUDViewModel()
     private var panel: NSPanel?
     private var hideTask: Task<Void, Never>?
+    private var checkTask: Task<Void, Never>?
+    private var spaceObserver: NSObjectProtocol?
+    /// Per appearance of the HUD; reset once it is ordered out.
+    private var rebuiltPanel = false
+    private var awaitingRebuildResult = false
+    private var reportedFailure = false
+    private var reportedCovered = false
 
     init() {}
 
@@ -49,9 +78,9 @@ final class OverlayHUDController {
         if state != .listening {
             model.level = 0
         }
-        positionOnActiveScreen()
-        panel?.orderFrontRegardless()
+        present()
         model.state = state
+        scheduleVisibilityCheck()
 
         switch state {
         case .done:
@@ -73,14 +102,31 @@ final class OverlayHUDController {
             : model.level * 0.72 + target * 0.28
     }
 
+    private func present() {
+        guard let panel else { return }
+        positionOnActiveScreen()
+        // Still ordered in from an earlier Space (the last result was fading out when the user
+        // switched to a full-screen app): order it out first so ordering in places it afresh.
+        if panel.isVisible && !panel.isOnActiveSpace {
+            panel.orderOut(nil)
+        }
+        panel.orderFrontRegardless()
+    }
+
     private func hideAnimated() {
         model.level = 0
         model.state = .hidden
+        checkTask?.cancel()
+        checkTask = nil
         // Keep the panel visible long enough for the SwiftUI opacity/scale exit transition to finish.
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(240))
             guard let self, !Task.isCancelled, self.model.state == .hidden else { return }
             self.panel?.orderOut(nil)
+            self.rebuiltPanel = false
+            self.awaitingRebuildResult = false
+            self.reportedFailure = false
+            self.reportedCovered = false
         }
     }
 
@@ -92,7 +138,66 @@ final class OverlayHUDController {
         }
     }
 
+    // MARK: - Visibility check
+
+    private func scheduleVisibilityCheck(after delay: Duration = OverlayHUDController.visibilityCheckDelay, confirmingCover: Bool = false) {
+        checkTask?.cancel()
+        checkTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled, self.model.state != .hidden else { return }
+            self.verifyVisible(confirmingCover: confirmingCover)
+        }
+    }
+
+    /// Confirms the panel is ordered in, on the active Space and on screen per the window server.
+    /// If not, rebuilds the panel once for this appearance; a fresh window is placed afresh.
+    private func verifyVisible(confirmingCover: Bool) {
+        guard let panel else { return }
+        let visibility = HUDVisibility(panel: panel)
+
+        if visibility.isOnScreen {
+            if awaitingRebuildResult {
+                awaitingRebuildResult = false
+                let facts = HUDDiagnostics.summary(panel: panel, state: model.state)
+                Self.log.notice("HUD visible after rebuilding the panel. \(facts, privacy: .public)")
+            }
+            if !visibility.isUncovered && !reportedCovered {
+                // Occlusion updates arrive asynchronously, so only report a cover that persists.
+                if confirmingCover {
+                    reportedCovered = true
+                    let facts = HUDDiagnostics.summary(panel: panel, state: model.state)
+                    Self.log.notice("HUD on screen but covered. \(facts, privacy: .public)")
+                } else {
+                    scheduleVisibilityCheck(after: .milliseconds(600), confirmingCover: true)
+                }
+                return
+            }
+            if Self.osLog.isEnabled(type: .debug) {
+                let facts = HUDDiagnostics.summary(panel: panel, state: model.state)
+                Self.log.debug("HUD visible. \(facts, privacy: .public)")
+            }
+            return
+        }
+
+        let facts = HUDDiagnostics.summary(panel: panel, state: model.state)
+        if !rebuiltPanel {
+            rebuiltPanel = true
+            awaitingRebuildResult = true
+            Self.log.error("HUD not visible after show; rebuilding the panel. \(facts, privacy: .public)")
+            rebuildPanel()
+            present()
+            scheduleVisibilityCheck()
+        } else if !reportedFailure {
+            reportedFailure = true
+            awaitingRebuildResult = false
+            Self.log.error("HUD still not visible after rebuilding the panel. \(facts, privacy: .public)")
+        }
+    }
+
+    // MARK: - Panel
+
     private func ensurePanel() {
+        observeSpaceChanges()
         if panel != nil { return }
         let p = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight),
@@ -104,9 +209,18 @@ final class OverlayHUDController {
         p.backgroundColor = .clear
         // Shadow lives on the SwiftUI Capsule so it morphs cleanly with zero ghost artifacts.
         p.hasShadow = false
-        p.level = .floating
+        // Status-bar level (as the popover) keeps the HUD above other apps' floating and
+        // always-on-top windows, which full-screen apps also use.
+        p.level = .statusBar
         p.ignoresMouseEvents = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        // A nonactivating NSPanel with `.fullScreenAuxiliary` may join other apps' full-screen
+        // Spaces. `.canJoinAllApplications` (macOS 13+) is AppKit's explicit opt-in for overlays
+        // that do this.
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .stationary]
+        // Never hidden with Ponder: not on deactivation, nor by Hide or another app's Hide Others.
+        p.hidesOnDeactivate = false
+        p.canHide = false
+        p.isReleasedWhenClosed = false
 
         let view = NSHostingView(rootView: HUDContentView(model: model))
         view.sizingOptions = []
@@ -114,17 +228,176 @@ final class OverlayHUDController {
         panel = p
     }
 
+    private func rebuildPanel() {
+        if let old = panel {
+            old.orderOut(nil)
+            old.contentView = nil
+            old.close()
+        }
+        panel = nil
+        ensurePanel()
+    }
+
+    /// Switching Spaces mid-dictation (or while a result is still showing) re-places the HUD on the
+    /// new Space and checks it again.
+    private func observeSpaceChanges() {
+        guard spaceObserver == nil else { return }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.model.state != .hidden, let panel = self.panel, panel.isVisible else { return }
+                if !panel.isOnActiveSpace {
+                    self.present()
+                }
+                self.scheduleVisibilityCheck()
+            }
+        }
+    }
+
     private func positionOnActiveScreen() {
-        guard let panel else { return }
-        let mouseScreen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
-        let screen = mouseScreen ?? NSScreen.main
-        guard let frame = screen?.visibleFrame else { return }
+        guard let panel, let screen = HUDScreens.target() else { return }
+        let frame = screen.visibleFrame
         let x = frame.midX - Self.panelWidth / 2
         let y = frame.minY + 9
         let target = NSRect(x: x, y: y, width: Self.panelWidth, height: Self.panelHeight)
         if panel.frame != target {
             panel.setFrame(target, display: false)
         }
+    }
+}
+
+/// Picks the screen for the HUD.
+@MainActor
+private enum HUDScreens {
+    /// The screen under the mouse, unless the frontmost app is full screen on another display:
+    /// the HUD then goes over that app, where the dictated text lands.
+    static func target() -> NSScreen? {
+        let screens = NSScreen.screens
+        let mouse = mouseScreen(in: screens)
+        guard screens.count > 1, let window = frontmostWindow(in: screens), window.fillsScreen else { return mouse }
+        return window.screen
+    }
+
+    static func mouseScreen(in screens: [NSScreen]) -> NSScreen? {
+        screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+    }
+
+    struct FrontmostWindow {
+        let screen: NSScreen
+        let fillsScreen: Bool
+    }
+
+    /// The frontmost app's topmost normal window, from the window server's on-screen list (front to
+    /// back). Bounds and owner need no screen-recording permission.
+    static func frontmostWindow(in screens: [NSScreen]) -> FrontmostWindow? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let primary = screens.first,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+
+        for info in list {
+            guard (info[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                  (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width >= 200, bounds.height >= 200
+            else { continue }
+            // Window-server bounds have a top-left origin on the primary display.
+            let rect = NSRect(x: bounds.minX, y: primary.frame.maxY - bounds.maxY, width: bounds.width, height: bounds.height)
+            guard let screen = screens.first(where: { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) }) else { return nil }
+            // Full-screen windows span the display; on notched displays they stop below the camera.
+            // A maximized window with a hidden Dock also passes, which still puts the HUD over
+            // the app being dictated into.
+            let fills = rect.width >= screen.frame.width - 1 && rect.height >= screen.frame.height - 40
+            return FrontmostWindow(screen: screen, fillsScreen: fills)
+        }
+        return nil
+    }
+}
+
+/// Whether the panel really reached the screen: one window-server query for the panel itself.
+@MainActor
+private struct HUDVisibility {
+    let isOnScreen: Bool
+    let isUncovered: Bool
+
+    init(panel: NSPanel) {
+        isOnScreen = panel.isVisible
+            && panel.isOnActiveSpace
+            && HUDDiagnostics.windowServerInfo(panel)?.onScreen == true
+            && NSScreen.screens.contains { $0.frame.intersects(panel.frame) }
+        isUncovered = panel.occlusionState.contains(.visible)
+    }
+}
+
+/// Facts for the log when the HUD misbehaves. Holds no dictated text or HUD message text.
+@MainActor
+private enum HUDDiagnostics {
+    static func windowServerInfo(_ panel: NSPanel) -> (onScreen: Bool, layer: Int?)? {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(panel.windowNumber)) as? [[String: Any]])?.first else {
+            return nil
+        }
+        return (info[kCGWindowIsOnscreen as String] as? Bool ?? false, info[kCGWindowLayer as String] as? Int)
+    }
+
+    static func summary(panel: NSPanel, state: HUDState) -> String {
+        let screens = NSScreen.screens
+        let server = windowServerInfo(panel)
+        let frontWindow = HUDScreens.frontmostWindow(in: screens)
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+
+        func index(of screen: NSScreen?) -> String {
+            guard let screen, let i = screens.firstIndex(where: { $0.frame == screen.frame }) else { return "none" }
+            return String(i)
+        }
+        let panelScreen = screens.first { $0.frame.intersects(panel.frame) }
+
+        let fields: [String] = [
+            "state=\(state.kind)",
+            "policy=\(policyName)",
+            "appActive=\(NSApp.isActive)",
+            "appHidden=\(NSApp.isHidden)",
+            "settings=\(settingsState)",
+            "visible=\(panel.isVisible)",
+            "onActiveSpace=\(panel.isOnActiveSpace)",
+            "serverOnScreen=\(server.map { String($0.onScreen) } ?? "unknown-window")",
+            "serverLayer=\(server?.layer.map(String.init) ?? "none")",
+            "occlusionVisible=\(panel.occlusionState.contains(.visible))",
+            "level=\(panel.level.rawValue)",
+            "behavior=0x\(String(panel.collectionBehavior.rawValue, radix: 16))",
+            "window=\(panel.windowNumber)",
+            "frame=\(Int(panel.frame.minX)),\(Int(panel.frame.minY)),\(Int(panel.frame.width))x\(Int(panel.frame.height))",
+            "screens=\(screens.count)",
+            "panelScreen=\(index(of: panelScreen))",
+            "mouseScreen=\(index(of: HUDScreens.mouseScreen(in: screens)))",
+            "frontApp=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none")",
+            "frontWindowScreen=\(index(of: frontWindow?.screen))",
+            "frontWindowFillsScreen=\(frontWindow?.fillsScreen ?? false)",
+            "screenLocked=\(session?["CGSSessionScreenIsLocked"] as? Bool ?? false)",
+        ]
+        return fields.joined(separator: " ")
+    }
+
+    private static var policyName: String {
+        switch NSApp.activationPolicy() {
+        case .regular: return "regular"
+        case .accessory: return "accessory"
+        case .prohibited: return "prohibited"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private static var settingsState: String {
+        guard let window = NSApp.windows.first(where: { $0.identifier == MenuBarController.settingsWindowIdentifier }) else {
+            return "not-open"
+        }
+        if window.isMiniaturized { return "minimized" }
+        if !window.isVisible { return "closed" }
+        return window.isOnActiveSpace ? "open-on-this-space" : "open-on-other-space"
     }
 }
 
