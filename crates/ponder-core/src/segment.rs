@@ -80,16 +80,26 @@ pub fn split_at_pauses(samples: &[f32], max_piece: usize) -> Vec<Range<usize>> {
     while len - start > max_piece {
         let first = start / FRAME;
         let lo = first + max_frames / 2;
-        // Never cut so late that the audio left over is a sliver: it would be the last
-        // piece, too short to transcribe, and the end of the final word would be lost.
-        let last_allowed = (len - MIN_LAST_PIECE.min(len)) / FRAME;
-        let hi = (first + max_frames - PAUSE_FRAMES)
-            .min(last_allowed.saturating_sub(PAUSE_FRAMES / 2))
-            .max(lo);
+        let latest = first + max_frames - PAUSE_FRAMES;
         // Later wins a tie, so a long silence yields the longest piece.
-        let best = (lo..=hi)
-            .min_by(|&a, &b| stretch(a).total_cmp(&stretch(b)).then(b.cmp(&a)))
-            .expect("lo <= hi because max_frames >= 2 * PAUSE_FRAMES");
+        let quietest = |hi: usize| {
+            (lo..=hi)
+                .min_by(|&a, &b| stretch(a).total_cmp(&stretch(b)).then(b.cmp(&a)))
+                .expect("lo <= hi because max_frames >= 2 * PAUSE_FRAMES")
+        };
+        let mut best = quietest(latest);
+        // A cut this late can leave a sliver as the last piece, too short to transcribe. If
+        // that sliver holds sound, the end of the final word would be lost, so cut earlier
+        // and leave the last piece enough audio. A silent sliver is fine where it is.
+        let tail = (best + PAUSE_FRAMES / 2) * FRAME;
+        if len - tail < MIN_LAST_PIECE && !crate::is_quiet(&samples[tail..]) {
+            let last_allowed = (len - MIN_LAST_PIECE.min(len)) / FRAME;
+            best = quietest(
+                latest
+                    .min(last_allowed.saturating_sub(PAUSE_FRAMES / 2))
+                    .max(lo),
+            );
+        }
         let cut = (best + PAUSE_FRAMES / 2) * FRAME;
         pieces.push(start..cut);
         start = cut;
@@ -258,6 +268,18 @@ mod tests {
             .unwrap();
             assert_eq!(sent, audio.len(), "every sample reaches the model");
         }
+    }
+
+    #[test]
+    fn a_silent_sliver_does_not_move_the_cut_into_speech() {
+        // Loud to 29.55 s, then silence to 30.04 s. The quietest cut is in that silence and
+        // leaves a silent sliver; moving it earlier would split the last word.
+        let audio = tone_spans(30.04, &[(0.0, 29.55)]);
+        let pieces = split_at_pauses(&audio, 30 * SR);
+        assert_covers(&pieces, audio.len(), 30 * SR);
+        assert_eq!(pieces.len(), 2);
+        let cut_s = pieces[1].start as f64 / SR as f64;
+        assert!(cut_s >= 29.55, "cut at {cut_s:.2}s is inside the speech");
     }
 
     #[test]

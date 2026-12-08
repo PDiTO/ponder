@@ -27,6 +27,7 @@ final class AppController: ObservableObject {
                     Task { [weak self] in await self?.testEndpointAndSync() }
                 }
             }
+            stopFileJobIfDestinationChanged()
         }
     }
     @Published var serverURL: String {
@@ -36,6 +37,7 @@ final class AppController: ObservableObject {
                 endpointGeneration &+= 1
                 endpointStatus = .unknown
                 vocabStore.setActiveEndpoint(client.normalizeBaseURL(serverURL))
+                stopFileJobIfDestinationChanged()
             }
         }
     }
@@ -111,6 +113,10 @@ final class AppController: ObservableObject {
     private var fileJobTask: Task<Void, Never>?
     /// The running file's text so far, so quitting mid-job still leaves it in History.
     private var runningFileProgress: FileTranscriptionProgress?
+    /// The engine and server the running file started with.
+    private var runningFileContext: FileJobContext?
+    /// Bumped by each finished file, so an older transcript still waiting to be copied gives way.
+    private var fileCopyGeneration: UInt64 = 0
     nonisolated(unsafe) private var deviceListenerBlock: AudioObjectPropertyListenerBlock?
     nonisolated(unsafe) private var defaultInputListenerBlock: AudioObjectPropertyListenerBlock?
 
@@ -852,9 +858,11 @@ final class AppController: ObservableObject {
         fileJobs[index].status = .running
         let job = fileJobs[index]
         let cleanup = cleanupMode
-        // The engine and server are fixed when the file starts. Changing either in Settings while
-        // it runs must not send the rest of a file somewhere its first half did not go.
+        // The engine and server are fixed when the file starts. If either is changed while it
+        // runs, the file stops (see `stopFileJobIfDestinationChanged`): no audio may go to a
+        // server after the user picked Local, or to a different server than the first half did.
         let context = FileJobContext(backendMode: backendMode, serverURL: serverURL)
+        runningFileContext = context
         let started = Date()
         runningFileProgress = nil
         updateFileHUD()
@@ -870,7 +878,7 @@ final class AppController: ObservableObject {
                     await self?.fileJobAdvanced(job.id, progress)
                 }
             )
-            self?.finishFileJob(job, result: result, cleanup: cleanup, started: started)
+            self?.finishFileJob(job, result: result, cleanup: cleanup, started: started, stopReason: context.stopReason)
         }
     }
 
@@ -887,6 +895,8 @@ final class AppController: ObservableObject {
     /// dictation never queues behind more than the piece already in flight.
     private func transcribeFilePiece(_ piece: FilePiece, cleanup: CleanupMode, context: FileJobContext) async throws -> FilePieceText {
         await waitForDictationToFinish()
+        // The setting may have changed while this piece waited; nothing is sent after that.
+        stopFileJobIfDestinationChanged()
         try Task.checkCancellation()
         let timeout = FileTranscription.pieceTimeout(seconds: piece.seconds)
 
@@ -940,9 +950,16 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func finishFileJob(_ job: FileJob, result: FileTranscriptionResult, cleanup: CleanupMode, started: Date) {
+    private func finishFileJob(
+        _ job: FileJob,
+        result: FileTranscriptionResult,
+        cleanup: CleanupMode,
+        started: Date,
+        stopReason: String?
+    ) {
         fileJobTask = nil
         runningFileProgress = nil
+        runningFileContext = nil
         let name = job.name
         let text = result.text
         let durationMs = result.durationMs ?? result.transcribedMs
@@ -986,12 +1003,24 @@ final class AppController: ObservableObject {
                 hud.showFileNotice(.notice("No speech in \(name)"), seconds: 2.5)
             }
         case .cancelled:
-            fileJobs.removeAll { $0.id == job.id }
             if !text.isEmpty {
                 addEntry(complete: false)
             }
-            if showOverlayHUD {
-                hud.showFileNotice(.notice(text.isEmpty ? "Cancelled" : "Cancelled · text so far is in History"), seconds: 2.0)
+            if let stopReason {
+                // Stopped by a settings change, not by the user: keep it listed with the reason.
+                if text.isEmpty {
+                    fail(stopReason)
+                } else {
+                    fail("Stopped at \(FileTranscription.position(result.transcribedMs, of: result.durationMs)). \(stopReason) The text up to there is in History.")
+                }
+                if showOverlayHUD {
+                    hud.showFileNotice(.notice("Stopped \(name) · engine changed"), seconds: 2.5)
+                }
+            } else {
+                fileJobs.removeAll { $0.id == job.id }
+                if showOverlayHUD {
+                    hud.showFileNotice(.notice(text.isEmpty ? "Cancelled" : "Cancelled · text so far is in History"), seconds: 2.0)
+                }
             }
         case .failed(let error):
             let reason = error.localizedDescription
@@ -1010,12 +1039,31 @@ final class AppController: ObservableObject {
         startNextFileJob()
     }
 
+    /// Stops the running file when the engine or server it started with is no longer the one
+    /// selected. Its text so far is kept in History as incomplete, and the file stays listed with
+    /// the reason; dropping it again transcribes it with the new setting.
+    private func stopFileJobIfDestinationChanged() {
+        guard let context = runningFileContext, context.stopReason == nil else { return }
+        let changed = context.backendMode != backendMode
+            || (context.backendMode == .network && context.serverURL != serverURL)
+        guard changed else { return }
+        context.stopReason = "The engine or server was changed while this file was running. Transcribe it again to use the new setting."
+        fileJobTask?.cancel()
+    }
+
     /// Copies a finished file's transcript, waiting out any dictation paste in flight.
     /// `PasteController` leaves dictated text on the clipboard for a moment so the target app can
     /// read it. Writing a file's transcript in that moment could paste the whole file into the
     /// app being dictated into. Once the paste has settled, a later dictation saves and restores
     /// the transcript like any other clipboard content.
     private func copyFileTranscript(_ text: String, then done: @escaping @MainActor () -> Void) {
+        fileCopyGeneration &+= 1
+        copyFileTranscript(text, generation: fileCopyGeneration, then: done)
+    }
+
+    private func copyFileTranscript(_ text: String, generation: UInt64, then done: @escaping @MainActor () -> Void) {
+        // A newer file finished while this one waited: its transcript is the one to keep.
+        guard generation == fileCopyGeneration else { return }
         guard PasteController.isPasteInFlight else {
             copyToPasteboard(text)
             done()
@@ -1023,7 +1071,7 @@ final class AppController: ObservableObject {
         }
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(60))
-            self?.copyFileTranscript(text, then: done)
+            self?.copyFileTranscript(text, generation: generation, then: done)
         }
     }
 
@@ -1194,6 +1242,8 @@ private final class FileJobContext {
     let serverURL: String
     /// The server failed and the local model took over; the rest of the file stays local.
     var serverFailed = false
+    /// Set when a settings change stopped the job, with the message to show for it.
+    var stopReason: String?
 
     init(backendMode: BackendMode, serverURL: String) {
         self.backendMode = backendMode

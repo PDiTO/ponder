@@ -308,6 +308,14 @@ pub fn is_effectively_silent(samples: &[f32]) -> bool {
     if samples.len() < (SAMPLE_RATE as usize * 180) / 1000 {
         return true;
     }
+    is_quiet(samples)
+}
+
+/// Whether `samples` are below the level treated as silence, whatever their length.
+pub(crate) fn is_quiet(samples: &[f32]) -> bool {
+    if samples.is_empty() {
+        return true;
+    }
     let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
     let rms = (sum_sq / samples.len() as f64).sqrt();
     rms < 0.0015
