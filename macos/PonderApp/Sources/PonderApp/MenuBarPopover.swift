@@ -179,28 +179,41 @@ struct MenuBarPopover: View {
 
     @ViewBuilder
     private var latestCard: some View {
-        if let latest = app.dictationHistory.first {
+        // The newest entry, whether dictated or transcribed from a file. A file shows its name and
+        // length where a dictation shows its timing, since a file's "latency" means nothing.
+        if let latest = app.history.first {
             let isCopied = (copiedEntryID == latest.id)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Latest")
                         .font(Theme.text(12, .semibold))
                         .foregroundStyle(Theme.ink3)
+                        .fixedSize()
                     Spacer()
-                    LatencyPill(entry: latest)
+                    if let fileName = latest.sourceFileName {
+                        FileNamePill(name: fileName)
+                    } else {
+                        LatencyPill(entry: latest)
+                    }
                 }
-                Text(latest.text)
+                // `preview` is the whole text for a dictation and the opening of a file's
+                // transcript, so an hour of text costs this card no more than one sentence.
+                Text(latest.preview)
                     .font(Theme.text(13))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Hairline()
-                // One line always: drop the clip duration only for rare 4-digit GPU + 3-digit net timings
-                // that cannot share the 324 pt row with Copy (the duration is still in History).
-                ViewThatFits(in: .horizontal) {
-                    latestFooter(latest, isCopied: isCopied, showDuration: true)
-                    latestFooter(latest, isCopied: isCopied, showDuration: false)
+                if latest.isFile {
+                    fileFooter(latest, isCopied: isCopied)
+                } else {
+                    // One line always: drop the clip duration only for rare 4-digit GPU + 3-digit net timings
+                    // that cannot share the 324 pt row with Copy (the duration is still in History).
+                    ViewThatFits(in: .horizontal) {
+                        latestFooter(latest, isCopied: isCopied, showDuration: true)
+                        latestFooter(latest, isCopied: isCopied, showDuration: false)
+                    }
                 }
             }
             .padding(12)
@@ -236,35 +249,53 @@ struct MenuBarPopover: View {
                     .fixedSize()
             }
             Spacer(minLength: 0)
-            Button {
-                app.copyToPasteboard(latest.text)
-                copiedEntryID = latest.id
-                copyResetTask?.cancel()
-                copyResetTask = Task {
-                    try? await Task.sleep(for: .seconds(1.4))
-                    guard !Task.isCancelled else { return }
-                    if copiedEntryID == latest.id { copiedEntryID = nil }
-                }
-            } label: {
-                // Only the glyph flips to a checkmark inside a fixed 14x15 slot so neither
-                // the row width nor the popover height ever shifts on click.
-                HStack(spacing: 5) {
-                    ZStack {
-                        Image(systemName: "checkmark")
-                            .opacity(isCopied ? 1 : 0)
-                        Image(systemName: "doc.on.doc")
-                            .opacity(isCopied ? 0 : 1)
-                    }
-                    .frame(width: 14, height: 15)
-                    Text("Copy")
-                }
-                .fixedSize()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(isCopied ? "Copied" : "Copy")
-            }
-            .buttonStyle(.kakeibo(.secondary, compact: true))
-            .fixedSize()
+            copyButton(latest, isCopied: isCopied)
         }
+    }
+
+    /// A file's length and word count (or how far an incomplete one got), then Copy, which copies
+    /// the whole transcript.
+    private func fileFooter(_ latest: TranscriptEntry, isCopied: Bool) -> some View {
+        HStack(spacing: 7) {
+            Text(latest.isIncomplete ? latest.fileDetail : "\(latest.fileDetail) · \(FileTranscription.words(latest.text))")
+                .font(Theme.text(11.5, latest.isIncomplete ? .semibold : .medium))
+                .foregroundStyle(latest.isIncomplete ? Theme.warn : Theme.ink3)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            copyButton(latest, isCopied: isCopied)
+        }
+    }
+
+    private func copyButton(_ latest: TranscriptEntry, isCopied: Bool) -> some View {
+        Button {
+            app.copyToPasteboard(latest.text)
+            copiedEntryID = latest.id
+            copyResetTask?.cancel()
+            copyResetTask = Task {
+                try? await Task.sleep(for: .seconds(1.4))
+                guard !Task.isCancelled else { return }
+                if copiedEntryID == latest.id { copiedEntryID = nil }
+            }
+        } label: {
+            // Only the glyph flips to a checkmark inside a fixed 14x15 slot so neither
+            // the row width nor the popover height ever shifts on click.
+            HStack(spacing: 5) {
+                ZStack {
+                    Image(systemName: "checkmark")
+                        .opacity(isCopied ? 1 : 0)
+                    Image(systemName: "doc.on.doc")
+                        .opacity(isCopied ? 0 : 1)
+                }
+                .frame(width: 14, height: 15)
+                Text("Copy")
+            }
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isCopied ? "Copied" : "Copy")
+        }
+        .buttonStyle(.kakeibo(.secondary, compact: true))
+        .fixedSize()
     }
 
     private func breakdown(_ value: String, _ label: String) -> some View {
