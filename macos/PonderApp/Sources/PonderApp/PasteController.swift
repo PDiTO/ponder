@@ -93,6 +93,11 @@ enum PasteController {
 
     private static var activeTransaction: PasteTransaction?
 
+    /// True from a synthetic paste until the previous clipboard has been put back. The pasted text
+    /// is on the clipboard for that moment so the target app can read it, so nothing else of ours
+    /// may write to the clipboard meanwhile.
+    static var isPasteInFlight: Bool { activeTransaction != nil }
+
     /// Pastes text at the current cursor via Cmd+V while preserving the user's previous clipboard.
     /// When `requiredTarget` is supplied, focus is positively verified immediately before writing
     /// the pasteboard and Cmd+V is posted directly to the verified process PID.

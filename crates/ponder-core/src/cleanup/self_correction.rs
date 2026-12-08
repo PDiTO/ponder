@@ -337,6 +337,11 @@ fn day_or_month(t: &Token) -> Option<Kind> {
     }
 }
 
+/// Days that never follow "next", "this" or "last".
+fn is_relative_day(t: &Token) -> bool {
+    matches!(lower(t).as_str(), "today" | "tomorrow" | "tonight" | "yesterday")
+}
+
 fn is_name_like(t: &Token, at_sentence_start: bool) -> bool {
     let w = t.word.as_str();
     let b = w.as_bytes();
@@ -568,9 +573,14 @@ fn typed_swap(t: &[Token], marker: &Marker, clause_start: usize, oe: usize, ns: 
     // The same value on both sides is a repetition, not a correction.
     let old_core = &t[os + old.prefix..os + old.len()];
     let new_core = &t[ns + new.prefix..=new_end];
-    if old_core.len() == new_core.len()
-        && old_core.iter().zip(new_core).all(|(a, b)| a.word.eq_ignore_ascii_case(&b.word))
-    {
+    let same_core = old_core.len() == new_core.len()
+        && old_core.iter().zip(new_core).all(|(a, b)| a.word.eq_ignore_ascii_case(&b.word));
+    // Unless only the qualifier changed: "next Monday, no wait, this Monday".
+    let qualifier_changed = matches!(old.kind, Kind::Day | Kind::Month)
+        && old.prefix > 0
+        && new.prefix > 0
+        && !t[os].word.eq_ignore_ascii_case(&t[ns].word);
+    if same_core && !qualifier_changed {
         return None;
     }
 
@@ -641,8 +651,10 @@ fn typed_swap(t: &[Token], marker: &Marker, clause_start: usize, oe: usize, ns: 
         return None;
     }
 
-    // Keep the old "v"/"next" when the correction leaves it out ("v two, sorry, three").
-    let del_start = if new.prefix == 0 { os + old.prefix } else { os };
+    // Keep the old "v"/"next" when the correction leaves it out ("v two, sorry, three"),
+    // unless the new day cannot take it: "next Monday, no wait, today" is "today".
+    let keeps_prefix = new.prefix == 0 && !is_relative_day(&t[ns]);
+    let del_start = if keeps_prefix { os + old.prefix } else { os };
     Some(Edit {
         del_start,
         new_start: ns,

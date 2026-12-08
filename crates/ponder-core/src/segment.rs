@@ -24,6 +24,9 @@ use crate::is_effectively_silent;
 const FRAME: usize = 320;
 /// A cut goes in the middle of the quietest 200 ms stretch.
 const PAUSE_FRAMES: usize = 10;
+/// The shortest last piece a cut may leave. `is_effectively_silent` treats anything
+/// under 180 ms as an accidental tap, and the model hears little in less than a second.
+const MIN_LAST_PIECE: usize = crate::SAMPLE_RATE as usize;
 /// Sample rate the durations below assume.
 const SR_F: f64 = crate::SAMPLE_RATE as f64;
 /// Audio left after a piece's last word that is worth transcribing again.
@@ -77,7 +80,12 @@ pub fn split_at_pauses(samples: &[f32], max_piece: usize) -> Vec<Range<usize>> {
     while len - start > max_piece {
         let first = start / FRAME;
         let lo = first + max_frames / 2;
-        let hi = first + max_frames - PAUSE_FRAMES;
+        // Never cut so late that the audio left over is a sliver: it would be the last
+        // piece, too short to transcribe, and the end of the final word would be lost.
+        let last_allowed = (len - MIN_LAST_PIECE.min(len)) / FRAME;
+        let hi = (first + max_frames - PAUSE_FRAMES)
+            .min(last_allowed.saturating_sub(PAUSE_FRAMES / 2))
+            .max(lo);
         // Later wins a tie, so a long silence yields the longest piece.
         let best = (lo..=hi)
             .min_by(|&a, &b| stretch(a).total_cmp(&stretch(b)).then(b.cmp(&a)))
@@ -222,6 +230,34 @@ mod tests {
         let audio = vec![0.2f32; 95 * SR + 123];
         let pieces = split_at_pauses(&audio, 30 * SR);
         assert_covers(&pieces, audio.len(), 30 * SR);
+    }
+
+    #[test]
+    fn a_recording_just_over_the_limit_keeps_a_usable_last_piece() {
+        // Continuous loud audio a hair over one window. The latest allowed cut used to
+        // leave 130 ms, which the silence check then dropped without transcribing.
+        for extra_ms in [10, 30, 130, 500, 990] {
+            let audio = vec![0.5f32; 30 * SR + extra_ms * SR / 1000];
+            let pieces = split_at_pauses(&audio, 30 * SR);
+            assert_covers(&pieces, audio.len(), 30 * SR);
+            assert_eq!(pieces.len(), 2);
+            assert!(
+                pieces[1].len() >= MIN_LAST_PIECE,
+                "last piece is {} samples",
+                pieces[1].len()
+            );
+
+            let mut sent = 0;
+            transcribe_in_pieces(&audio, 30 * SR, |piece| {
+                sent += piece.len();
+                Ok::<_, ()>(PieceTranscript {
+                    text: "x".into(),
+                    last_word_end_s: Some(piece.len() as f64 / SR as f64),
+                })
+            })
+            .unwrap();
+            assert_eq!(sent, audio.len(), "every sample reaches the model");
+        }
     }
 
     #[test]

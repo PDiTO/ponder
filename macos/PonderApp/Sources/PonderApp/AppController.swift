@@ -852,7 +852,9 @@ final class AppController: ObservableObject {
         fileJobs[index].status = .running
         let job = fileJobs[index]
         let cleanup = cleanupMode
-        let context = FileJobContext()
+        // The engine and server are fixed when the file starts. Changing either in Settings while
+        // it runs must not send the rest of a file somewhere its first half did not go.
+        let context = FileJobContext(backendMode: backendMode, serverURL: serverURL)
         let started = Date()
         runningFileProgress = nil
         updateFileHUD()
@@ -888,14 +890,14 @@ final class AppController: ObservableObject {
         try Task.checkCancellation()
         let timeout = FileTranscription.pieceTimeout(seconds: piece.seconds)
 
-        if backendMode == .network && !context.serverFailed {
+        if context.backendMode == .network && !context.serverFailed {
             let epGen = endpointGeneration
-            guard let base = client.normalizeBaseURL(serverURL) else {
+            guard let base = client.normalizeBaseURL(context.serverURL) else {
                 throw TranscriptionError.invalidEndpoint("Invalid server URL")
             }
             do {
                 let resp = try await client.postFilePiece(piece.pcm16, baseURL: base, timeout: timeout, cleanup: cleanup)
-                if endpointGeneration == epGen {
+                if endpointGeneration == epGen && context.serverURL == serverURL {
                     switch endpointStatus {
                     case .error, .unknown:
                         Task { [weak self] in await self?.testEndpointAndSync() }
@@ -906,7 +908,7 @@ final class AppController: ObservableObject {
                 return FilePieceText(text: resp.text, backend: LatencyFormat.shortHost(base.host ?? "network"), inferMs: safeMs(resp.timings_ms.infer_ms))
             } catch {
                 if Task.isCancelled { throw CancellationError() }
-                if endpointGeneration == epGen {
+                if endpointGeneration == epGen && context.serverURL == serverURL {
                     endpointStatus = .error(error.localizedDescription)
                 }
                 guard autoFallbackToLocal && localModels.isInstalled && !localModels.isRemoving else { throw error }
@@ -926,7 +928,7 @@ final class AppController: ObservableObject {
         let resp = try await client.postFilePiece(piece.pcm16, baseURL: localURL, timeout: timeout, cleanup: cleanup)
         return FilePieceText(
             text: resp.text,
-            backend: backendMode == .network ? "local fallback" : "local",
+            backend: context.backendMode == .network ? "local fallback" : "local",
             inferMs: safeMs(resp.timings_ms.infer_ms)
         )
     }
@@ -972,11 +974,11 @@ final class AppController: ObservableObject {
         switch result.ending {
         case .finished where !text.isEmpty:
             fileJobs.removeAll { $0.id == job.id }
-            // The whole transcript, copied but never pasted: it may be an hour of text.
-            copyToPasteboard(text)
             addEntry(complete: true)
-            if showOverlayHUD {
-                hud.showFileNotice(.fileDone("Copied · \(FileTranscription.words(text))"), seconds: 2.2)
+            // The whole transcript, copied but never pasted: it may be an hour of text.
+            copyFileTranscript(text) { [weak self] in
+                guard let self, self.showOverlayHUD else { return }
+                self.hud.showFileNotice(.fileDone("Copied · \(FileTranscription.words(text))"), seconds: 2.2)
             }
         case .finished:
             fail("No speech found.")
@@ -1006,6 +1008,23 @@ final class AppController: ObservableObject {
             }
         }
         startNextFileJob()
+    }
+
+    /// Copies a finished file's transcript, waiting out any dictation paste in flight.
+    /// `PasteController` leaves dictated text on the clipboard for a moment so the target app can
+    /// read it. Writing a file's transcript in that moment could paste the whole file into the
+    /// app being dictated into. Once the paste has settled, a later dictation saves and restores
+    /// the transcript like any other clipboard content.
+    private func copyFileTranscript(_ text: String, then done: @escaping @MainActor () -> Void) {
+        guard PasteController.isPasteInFlight else {
+            copyToPasteboard(text)
+            done()
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(60))
+            self?.copyFileTranscript(text, then: done)
+        }
     }
 
     private func updateFileHUD() {
@@ -1170,6 +1189,14 @@ final class AppController: ObservableObject {
 /// State shared by the pieces of one file job.
 @MainActor
 private final class FileJobContext {
+    /// Where this file's audio goes, as set when the file started.
+    let backendMode: BackendMode
+    let serverURL: String
     /// The server failed and the local model took over; the rest of the file stays local.
     var serverFailed = false
+
+    init(backendMode: BackendMode, serverURL: String) {
+        self.backendMode = backendMode
+        self.serverURL = serverURL
+    }
 }
