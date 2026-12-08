@@ -6,7 +6,13 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 mod cleanup;
+mod common_words;
+mod fuzzy;
+mod segment;
 pub use cleanup::{CleanupMode, cleanup_fast};
+
+use fuzzy::FuzzyMatcher;
+pub use segment::{PieceTranscript, split_at_pauses, transcribe_in_pieces};
 
 pub const SERVICE_ID: &str = "ponder-asr";
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -49,6 +55,7 @@ struct Rule {
 #[derive(Debug, Clone, Default)]
 pub struct VocabNormalizer {
     rules: Vec<Rule>,
+    fuzzy: FuzzyMatcher,
 }
 
 impl VocabNormalizer {
@@ -106,9 +113,18 @@ impl VocabNormalizer {
             })
             .collect();
 
-        Self { rules }
+        let fuzzy = FuzzyMatcher::new(
+            cfg.words.iter().map(String::as_str),
+            cfg.words
+                .iter()
+                .map(String::as_str)
+                .chain(cfg.aliases.values().map(String::as_str)),
+        );
+
+        Self { rules, fuzzy }
     }
 
+    /// Applies the exact rules: each word's spoken variants and the explicit aliases.
     pub fn apply(&self, text: &str) -> String {
         let mut out = text.to_string();
         for rule in &self.rules {
@@ -120,8 +136,20 @@ impl VocabNormalizer {
         out
     }
 
+    /// Snaps near misses of Vocabulary `words` (never aliases) to the word, e.g. `Tailscale`
+    /// fixes "tail skale". Run it on the output of [`Self::apply`]; it never touches text
+    /// the exact rules produced. See `fuzzy.rs` for the rules.
+    pub fn apply_fuzzy(&self, text: &str) -> String {
+        self.fuzzy.apply(text)
+    }
+
     pub fn rule_count(&self) -> usize {
         self.rules.len()
+    }
+
+    /// Number of Vocabulary words that fuzzy matching can snap to.
+    pub fn fuzzy_target_count(&self) -> usize {
+        self.fuzzy.target_count()
     }
 }
 
@@ -280,6 +308,14 @@ pub fn is_effectively_silent(samples: &[f32]) -> bool {
     if samples.len() < (SAMPLE_RATE as usize * 180) / 1000 {
         return true;
     }
+    is_quiet(samples)
+}
+
+/// Whether `samples` are below the level treated as silence, whatever their length.
+pub(crate) fn is_quiet(samples: &[f32]) -> bool {
+    if samples.is_empty() {
+        return true;
+    }
     let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
     let rms = (sum_sq / samples.len() as f64).sqrt();
     rms < 0.0015
@@ -287,13 +323,17 @@ pub fn is_effectively_silent(samples: &[f32]) -> bool {
 
 /// Apply optional deterministic text cleanup followed by the user's vocabulary rules.
 /// Running cleanup first lets custom vocabulary words and aliases have final say.
+/// Exact Vocabulary rules always run; fuzzy matching runs on top of them in every
+/// mode except `Off`, which stays the escape hatch with exact Vocabulary only.
 pub fn apply_post_processing(raw: &str, mode: CleanupMode, vocab: &VocabNormalizer) -> String {
-    match mode {
+    let exact = match mode {
         CleanupMode::Off => vocab.apply(raw),
-        CleanupMode::Fast => {
-            let cleaned = cleanup_fast(raw);
-            vocab.apply(&cleaned)
-        }
+        CleanupMode::Fast => vocab.apply(&cleanup_fast(raw)),
+    };
+    if mode.fuzzy_vocabulary() {
+        vocab.apply_fuzzy(&exact)
+    } else {
+        exact
     }
 }
 

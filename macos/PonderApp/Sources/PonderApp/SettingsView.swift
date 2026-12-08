@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case engine
@@ -74,6 +75,7 @@ struct SettingsView: View {
                 }
                 .id(section)
                 .clipped()
+                .modifier(FileDropTarget(enabled: section == .history, app: app))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
@@ -94,6 +96,9 @@ struct SettingsView: View {
                 Spacer(minLength: 8)
                 if section == .vocabulary {
                     VocabSyncPill(app: app)
+                }
+                if section == .history {
+                    TranscribeFileButton(app: app)
                 }
             }
             Text(section.subtitle)
@@ -467,8 +472,9 @@ private struct LatencyHeroCard: View {
     @ObservedObject var app: AppController
 
     var body: some View {
+        let dictations = app.dictationHistory
         SheetCard(padding: 16) {
-            if let latest = app.history.first {
+            if let latest = dictations.first {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline) {
@@ -517,7 +523,7 @@ private struct LatencyHeroCard: View {
                             Text("Recent")
                                 .font(Theme.text(12, .semibold))
                                 .foregroundStyle(Theme.ink2)
-                            if let med = median(app.history.map(\.totalMs)) {
+                            if let med = median(dictations.map(\.totalMs)) {
                                 Text("median \(med) ms")
                                     .font(Theme.text(12))
                                     .foregroundStyle(Theme.ink3)
@@ -525,7 +531,7 @@ private struct LatencyHeroCard: View {
                             Spacer()
                             ChartLegend()
                         }
-                        LatencyBarChart(entries: app.history, height: 54)
+                        LatencyBarChart(entries: dictations, height: 54)
                     }
                 }
             } else {
@@ -1141,7 +1147,12 @@ private struct HistoryPage: View {
     @State private var confirmClear = false
 
     var body: some View {
+        let dictations = app.dictationHistory
         VStack(alignment: .leading, spacing: 18) {
+            if !app.fileJobs.isEmpty {
+                FileJobsCard(app: app)
+            }
+
             if !app.failedRecordings.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     SectionCaption(
@@ -1211,19 +1222,22 @@ private struct HistoryPage: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
+
+                AudioRetentionCard(app: app)
             } else {
                 SheetCard {
                     VStack(alignment: .leading, spacing: 12) {
+                        // Latency figures are about dictation; transcribed files are left out.
                         HStack(spacing: 12) {
-                            StatBlock(label: "Dictations", value: "\(app.history.count)")
-                            StatBlock(label: "Median", value: "\(median(app.history.map(\.totalMs)) ?? 0)", unit: "ms")
-                            StatBlock(label: "Fastest", value: "\(app.history.map(\.totalMs).min() ?? 0)", unit: "ms")
+                            StatBlock(label: "Dictations", value: "\(dictations.count)")
+                            StatBlock(label: "Median", value: "\(median(dictations.map(\.totalMs)) ?? 0)", unit: "ms")
+                            StatBlock(label: "Fastest", value: "\(dictations.map(\.totalMs).min() ?? 0)", unit: "ms")
                             StatBlock(
                                 label: "Median speed",
-                                value: LatencyFormat.multiplier(medianDouble(app.history.compactMap(\.realtimeFactor)))
+                                value: LatencyFormat.multiplier(medianDouble(dictations.compactMap(\.realtimeFactor)))
                             )
                         }
-                        LatencyBarChart(entries: app.history, height: 44)
+                        LatencyBarChart(entries: dictations, height: 44)
                         HStack {
                             ChartLegend()
                             Spacer()
@@ -1239,30 +1253,111 @@ private struct HistoryPage: View {
                                 Button("Clear History", role: .destructive) { app.clearHistory() }
                                 Button("Cancel", role: .cancel) {}
                             } message: {
-                                Text("Transcripts on this Mac are deleted. Unsent recordings are kept.")
+                                Text("Transcripts and their audio on this Mac are deleted. Unsent recordings are kept.")
                             }
                         }
                     }
                 }
 
+                AudioRetentionCard(app: app)
+
                 LazyVStack(spacing: 0) {
                     ForEach(Array(app.history.enumerated()), id: \.element.id) { index, entry in
                         if index > 0 { Hairline(inset: 14) }
-                        HistoryRow(entry: entry, copied: copiedID == entry.id) {
-                            app.copyToPasteboard(entry.text)
-                            copiedID = entry.id
-                            copyResetTask?.cancel()
-                            copyResetTask = Task {
-                                try? await Task.sleep(for: .seconds(1.4))
-                                guard !Task.isCancelled else { return }
-                                if copiedID == entry.id { copiedID = nil }
-                            }
-                        }
+                        HistoryRow(
+                            entry: entry,
+                            copied: copiedID == entry.id,
+                            onCopy: {
+                                app.copyToPasteboard(entry.text)
+                                copiedID = entry.id
+                                copyResetTask?.cancel()
+                                copyResetTask = Task {
+                                    try? await Task.sleep(for: .seconds(1.4))
+                                    guard !Task.isCancelled else { return }
+                                    if copiedID == entry.id { copiedID = nil }
+                                }
+                            },
+                            onRevealAudio: entry.hasAudio ? { app.revealAudio(for: entry) } : nil
+                        )
                     }
                 }
                 // Keep the hover fill of the first and last rows inside the corners.
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous))
                 .sheetSurface()
+            }
+        }
+    }
+}
+
+/// The "Keep audio" switch and the size of what is saved, under the History stats.
+private struct AudioRetentionCard: View {
+    @ObservedObject var app: AppController
+    @State private var offerDeleteOnDisable = false
+    @State private var confirmDelete = false
+
+    private var savedSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(app.savedAudioBytes), countStyle: .file)
+    }
+
+    private var budgetSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(HistoryStore.audioBudgetBytes), countStyle: .file)
+    }
+
+    var body: some View {
+        SheetCard(padding: 0) {
+            VStack(spacing: 0) {
+                ToggleRow(
+                    title: "Keep audio for \(HistoryStore.retentionDays) days",
+                    detail: "Saves each dictation as a WAV on this Mac, next to its transcript. Up to \(budgetSize); the oldest audio goes first.",
+                    verticalPadding: 11,
+                    isOn: Binding(
+                        get: { app.keepAudio },
+                        set: { newValue in
+                            app.keepAudio = newValue
+                            if !newValue && app.savedAudioBytes > 0 {
+                                offerDeleteOnDisable = true
+                            }
+                        }
+                    )
+                )
+                .padding(.horizontal, 14)
+                .confirmationDialog(
+                    "Delete the audio already saved?",
+                    isPresented: $offerDeleteOnDisable
+                ) {
+                    Button("Delete Audio", role: .destructive) { app.deleteSavedAudio() }
+                    Button("Keep Until It Expires", role: .cancel) {}
+                } message: {
+                    Text("New dictations won't save audio. \(savedSize) is saved from earlier dictations. Transcripts stay either way.")
+                }
+
+                if app.savedAudioBytes > 0 {
+                    Hairline(inset: 14)
+                    SettingRow(
+                        title: "Saved audio",
+                        detail: "\(savedSize) of \(budgetSize)",
+                        verticalPadding: 9
+                    ) {
+                        HStack(spacing: 6) {
+                            Button("Show in Finder") { app.revealRecordingsFolder() }
+                                .buttonStyle(.kakeibo(.secondary, compact: true))
+                                .fixedSize()
+                            Button("Delete") { confirmDelete = true }
+                                .buttonStyle(.kakeibo(.danger, compact: true))
+                                .fixedSize()
+                                .confirmationDialog(
+                                    "Delete all saved audio?",
+                                    isPresented: $confirmDelete
+                                ) {
+                                    Button("Delete Audio", role: .destructive) { app.deleteSavedAudio() }
+                                    Button("Cancel", role: .cancel) {}
+                                } message: {
+                                    Text("Deletes \(savedSize) of recordings. Transcripts stay in History.")
+                                }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
             }
         }
     }
@@ -1279,6 +1374,8 @@ private struct HistoryRow: View {
     let entry: TranscriptEntry
     let copied: Bool
     let onCopy: () -> Void
+    /// Set only when the entry has saved audio.
+    var onRevealAudio: (() -> Void)?
     @State private var hovering = false
 
     private var metadataLine: String {
@@ -1288,6 +1385,14 @@ private struct HistoryRow: View {
         }
         parts.append(LatencyFormat.seconds(fromMs: entry.audioDurationMs))
         return parts.joined(separator: " · ")
+    }
+
+    /// "12:04", or for a file that stopped early, "Incomplete · 4:10 of 12:04".
+    private var fileDetail: String {
+        if let at = entry.incompleteAtMs {
+            return "Incomplete · \(FileTranscription.position(at, of: entry.audioDurationMs))"
+        }
+        return FileTranscription.clock(entry.audioDurationMs)
     }
 
     var body: some View {
@@ -1315,18 +1420,32 @@ private struct HistoryRow: View {
                     .foregroundStyle(Theme.indigo)
                     .frame(height: 16)
                 }
-                Text(entry.text)
+                Text(entry.preview)
                     .font(Theme.text(13))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 8) {
-                    LatencyPill(entry: entry)
-                    Text(metadataLine)
-                        .font(Theme.text(11.5))
-                        .foregroundStyle(Theme.ink3)
-                        .lineLimit(1)
+                if let fileName = entry.sourceFileName {
+                    // Where a dictation shows its timing, a file shows its name and length.
+                    HStack(spacing: 8) {
+                        FileNamePill(name: fileName)
+                        Text(fileDetail)
+                            .font(Theme.text(11.5, entry.isIncomplete ? .semibold : .regular))
+                            .foregroundStyle(entry.isIncomplete ? Theme.warn : Theme.ink3)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        LatencyPill(entry: entry)
+                        Text(metadataLine)
+                            .font(Theme.text(11.5))
+                            .foregroundStyle(Theme.ink3)
+                            .lineLimit(1)
+                    }
+                    // Room for the audio button, which sits outside the row's copy button.
+                    .padding(.trailing, onRevealAudio == nil ? 0 : 30)
                 }
             }
             .padding(.horizontal, 14)
@@ -1337,5 +1456,263 @@ private struct HistoryRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help("Click to copy")
+        .overlay(alignment: .bottomTrailing) {
+            if let onRevealAudio {
+                RevealAudioButton(action: onRevealAudio)
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 8)
+            }
+        }
+        .contextMenu {
+            Button("Copy Text", action: onCopy)
+            if let onRevealAudio {
+                Button("Show Audio in Finder", action: onRevealAudio)
+            }
+        }
+    }
+}
+
+/// A transcribed file's name in a History row, shortened from the middle when long.
+private struct FileNamePill: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "doc")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.ink3)
+            Text(name)
+                .font(Theme.text(11.5, .semibold))
+                .foregroundStyle(Theme.ink2)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Theme.fill, in: Capsule())
+    }
+}
+
+// MARK: - Transcribing files
+
+/// "Transcribe file…" in the History title row: pick audio or video files to transcribe.
+private struct TranscribeFileButton: View {
+    @ObservedObject var app: AppController
+
+    var body: some View {
+        Button(action: choose) {
+            Label("Transcribe file…", systemImage: "waveform.badge.plus")
+                .fixedSize()
+        }
+        .buttonStyle(.kakeibo(.secondary, compact: true))
+        .fixedSize()
+        .help("Transcribe audio or video files. You can also drop them here or on the menu bar icon.")
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose audio or video files. Each transcript is copied when it's done and kept in History."
+        panel.prompt = "Transcribe"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.audiovisualContent]
+        let app = self.app
+        panel.begin { response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            MainActor.assumeIsolated { app.transcribeFiles(urls) }
+        }
+    }
+}
+
+/// Files dropped anywhere on the History page are transcribed.
+private struct FileDropTarget: ViewModifier {
+    let enabled: Bool
+    let app: AppController
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .onDrop(of: enabled ? [UTType.fileURL] : [], isTargeted: $targeted) { providers in
+                loadFileURLs(providers) { urls in app.transcribeFiles(urls) }
+                return true
+            }
+            .overlay {
+                if targeted && enabled {
+                    RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
+                        .strokeBorder(Theme.indigo, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                        .background(
+                            Theme.indigo.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: Theme.radiusCard, style: .continuous)
+                        )
+                        .overlay(alignment: .top) {
+                            Pill(text: "Drop to transcribe", tint: Theme.indigo, symbol: "waveform")
+                                .padding(.top, 10)
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 14)
+                        .padding(.bottom, 12)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    /// Resolves every dropped item, then hands back the file URLs in the order they were dropped.
+    private func loadFileURLs(_ providers: [NSItemProvider], then done: @escaping @MainActor ([URL]) -> Void) {
+        let collected = DroppedURLs()
+        let group = DispatchGroup()
+        for (index, provider) in providers.enumerated() where provider.canLoadObject(ofClass: URL.self) {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url, url.isFileURL { collected.set(url, at: index) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            MainActor.assumeIsolated { done(collected.ordered) }
+        }
+    }
+}
+
+private final class DroppedURLs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var byIndex: [Int: URL] = [:]
+
+    func set(_ url: URL, at index: Int) {
+        lock.lock()
+        byIndex[index] = url
+        lock.unlock()
+    }
+
+    var ordered: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return byIndex.keys.sorted().compactMap { byIndex[$0] }
+    }
+}
+
+/// The running file, those queued behind it, and any that failed, at the top of History.
+private struct FileJobsCard: View {
+    @ObservedObject var app: AppController
+
+    private var queuedCount: Int { app.fileJobs.filter { $0.status == .queued }.count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionCaption(title: "Files", trailing: queuedCount > 0 ? "\(queuedCount) queued" : nil)
+            VStack(spacing: 0) {
+                ForEach(Array(app.fileJobs.enumerated()), id: \.element.id) { index, job in
+                    if index > 0 { Hairline(inset: 14) }
+                    FileJobRow(job: job) { app.cancelFileJob(job.id) }
+                }
+            }
+            .sheetSurface()
+        }
+    }
+}
+
+private struct FileJobRow: View {
+    let job: FileJob
+    let onCancel: () -> Void
+
+    private var failure: String? {
+        if case .failed(let message) = job.status { return message }
+        return nil
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    statusDot
+                    Text(job.name)
+                        .font(Theme.text(13, .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    Text(detail)
+                        .font(Theme.text(11.5, .medium))
+                        .foregroundStyle(Theme.ink3)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                if job.isRunning {
+                    Group {
+                        if let fraction = job.fraction {
+                            ProgressView(value: fraction)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .progressViewStyle(.linear)
+                    .tint(Theme.indigo)
+                    .controlSize(.small)
+                    .padding(.leading, 14)
+                }
+                if let failure {
+                    Text(failure)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.ink3)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 14)
+                }
+            }
+            .layoutPriority(1)
+
+            if job.isRunning {
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(.kakeibo(.danger, compact: true))
+                    .fixedSize()
+                    .help("Stop. The text so far is kept in History.")
+            } else {
+                IconCircleButton(symbol: "xmark", help: failure == nil ? "Remove from queue" : "Dismiss", action: onCancel)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    @ViewBuilder
+    private var statusDot: some View {
+        switch job.status {
+        case .running: PulsingDot(color: Theme.indigo, size: 7)
+        case .queued: StatusDot(tone: .idle, size: 7)
+        case .failed: StatusDot(tone: .caution, size: 7)
+        }
+    }
+
+    private var detail: String {
+        switch job.status {
+        case .running: return job.positionText
+        case .queued: return "Queued"
+        case .failed: return "Stopped"
+        }
+    }
+}
+
+/// Marks a History entry that has saved audio; click to select the WAV in Finder.
+private struct RevealAudioButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "waveform")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovering ? Theme.indigo : Theme.ink3)
+                .frame(width: 24, height: 22)
+                .background(
+                    hovering ? Theme.indigo.opacity(0.10) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Show audio in Finder")
+        .accessibilityLabel("Show audio in Finder")
     }
 }

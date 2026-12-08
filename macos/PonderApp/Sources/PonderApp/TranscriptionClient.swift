@@ -16,14 +16,24 @@ enum TranscriptionError: LocalizedError {
     }
 }
 
-final class TranscriptionClient {
+/// Immutable after `init`, so safe to share with the tasks that run file pieces.
+final class TranscriptionClient: @unchecked Sendable {
     private let session: URLSession
+    /// File pieces only. They carry their own limits (`FileTranscription.pieceTimeout`), so the
+    /// 30 s cap on every dictation request does not apply to them, and dictation's limits stay as
+    /// they are.
+    private let fileSession: URLSession
 
     init() {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 30
         session = URLSession(configuration: cfg)
+
+        let fileCfg = URLSessionConfiguration.ephemeral
+        fileCfg.timeoutIntervalForRequest = FileTranscription.pieceIdleTimeout
+        fileCfg.timeoutIntervalForResource = 24 * 3600
+        fileSession = URLSession(configuration: fileCfg)
     }
 
     func normalizeBaseURL(_ raw: String) -> URL? {
@@ -103,6 +113,30 @@ final class TranscriptionClient {
         baseURL: URL,
         timeout: TimeInterval,
         cleanup: CleanupMode = .fast
+    ) async throws -> TranscribeResponse {
+        try await post(pcm16, baseURL: baseURL, timeout: timeout, cleanup: cleanup, session: session)
+    }
+
+    /// One piece of a transcribed file. `timeout` bounds the whole request, upload included.
+    func postFilePiece(
+        _ pcm16: Data,
+        baseURL: URL,
+        timeout: TimeInterval,
+        cleanup: CleanupMode
+    ) async throws -> TranscribeResponse {
+        let session = fileSession
+        let idle = min(timeout, FileTranscription.pieceIdleTimeout)
+        return try await FileTranscription.withTimeout(timeout) { [self] in
+            try await self.post(pcm16, baseURL: baseURL, timeout: idle, cleanup: cleanup, session: session)
+        }
+    }
+
+    private func post(
+        _ pcm16: Data,
+        baseURL: URL,
+        timeout: TimeInterval,
+        cleanup: CleanupMode,
+        session: URLSession
     ) async throws -> TranscribeResponse {
         let endpoint = baseURL.appendingPathComponent("v1/transcribe")
         var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)

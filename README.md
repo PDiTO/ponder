@@ -20,8 +20,9 @@ Ponder is a native SwiftUI/AppKit menu-bar dictation app backed by NVIDIA **Para
 - **Instant feedback:** Pre-warmed `96×34` floating HUD capsule appears in **< 2 ms** and morphs cleanly in place from live audio bars to the millisecond readout. Start/stop chimes run on a CoreAudio `DefaultOutput` AudioUnit (**~29 ms** cold, **~1–3 ms** warm, 0% idle CPU).
 - **Focus-safe paste:** Captures your active app and Accessibility target before transcription. If you switch windows while waiting, Ponder keeps the transcript in History instead of pasting into the wrong app. Your clipboard is restored automatically after pasting, and `⇧⌘V` re-pastes your last dictation anytime without touching the clipboard.
 - **Zero-loss recovery:** If a network or transcription request fails, the raw 16 kHz audio clip is saved locally for 7 days so you can retry with one click.
+- **Local history, with audio:** Every dictation's text is kept in **Settings -> History** for 7 days. By default its audio is kept for the same 7 days as a 16 kHz mono WAV in `~/Library/Application Support/Ponder/recordings/`, next to the transcript, so you can replay a take or benchmark models against it. Audio is capped at 1 GB (oldest deleted first), is deleted with its transcript and by **Clear History**, and the saved files are never uploaded anywhere. To stop saving it, turn off **Settings -> History -> Keep audio for 7 days**; Ponder then offers to delete the audio already saved.
 - **Per-app mic pinning:** Pin a dedicated desk mic (e.g. Wave XLR) so Bluetooth headsets stay in A2DP stereo and never drop into low-quality HFP call mode.
-- **Fast deterministic text cleanup:** Optional < 1 ms post-processing in `ponder-core` (enabled by default, toggleable under **Settings -> Engine -> Text cleanup**) converts spoken versions (`v0.2.0`), decimals (`0.2`), alphanumeric codes (`T3`, `T3456`, `M5 Max`, `RTX 2080 Ti`), numbers 10+ (`120`, `1,000`), percentages (`50%`), technical units (`35 ms`), and strips hesitation fillers (`um`, `uh`) before custom Vocabulary rules run.
+- **Fast deterministic text cleanup:** Optional < 1 ms post-processing in `ponder-core` (enabled by default, toggleable under **Settings -> Engine -> Text cleanup**) converts spoken versions (`v0.2.0`), decimals (`0.2`), alphanumeric codes (`T3`, `T3456`, `M5 Max`, `RTX 2080 Ti`), numbers 10+ (`120`, `1,000`), percentages (`50%`), technical units (`35 ms`), and strips hesitation fillers (`um`, `uh`) before custom Vocabulary rules run. It also resolves explicit spoken corrections: "send it Tuesday, no wait, Wednesday" becomes "Send it Wednesday", and "scratch that" drops the abandoned clause. A correction is only applied when the words on both sides of the marker clearly line up (two numbers, two days, two names, or a repeated word like "on"); otherwise the text is left as spoken.
 
 ### Measured latency (M5 Max Mac Studio + RTX 2080 Ti over Tailscale)
 
@@ -40,7 +41,7 @@ You can run Ponder standalone on any Apple Silicon Mac (macOS 14+). Everything s
 
 ### Install from GitHub Releases
 
-1. Download `Ponder-v0.2.3-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page (Developer ID signed and Apple notarized).
+1. Download `Ponder-v0.3.0-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page (Developer ID signed and Apple notarized).
 2. Unzip, move `Ponder.app` into `/Applications/`, and open it.
 3. Click the Ponder menu bar icon and grant **Accessibility** (for the global hotkey and paste) and **Microphone**. Permissions persist across future updates.
 4. Open **Settings -> Engine -> Local model** and click **Download** (~600 MB Parakeet TDT v3 Core ML model). The local helper loads on demand and uses 0 MB RAM when you switch to Network mode.
@@ -129,6 +130,19 @@ Environment variables supported by `ponder-server`:
 
 ---
 
+## Transcribe a recording
+
+Ponder can also transcribe an audio or video file, such as an hour-long meeting. There are two ways in:
+
+- Drag the file from Finder onto the Ponder menu bar icon.
+- In **Settings -> History**, click **Transcribe file…**, or drop files anywhere on the History page.
+
+Ponder reads m4a, mp3, wav, aiff, caf and flac, and the audio of mp4, mov and m4v videos. macOS 27 also reads Ogg and Opus. WebM and MKV don't work. Ponder cuts the audio into pieces of up to two minutes at pauses and sends them one after another through your current engine, Text cleanup and Vocabulary, so there's no length limit. A 65 minute recording takes about 30 s on the local model. The floating capsule shows the file's name and position, and History shows the same with a Cancel button.
+
+When it's done, Ponder copies the whole transcript to the clipboard without pasting it, and saves it in History under the file's name, with a blank line at each cut. It doesn't copy the file's audio. Dictation always goes first. If you dictate while a file is running, the file waits, and your dictation waits for at most the one piece already in flight. Several files run one at a time, and each one is copied as it finishes. If a piece keeps failing or you cancel, History keeps the text so far, marked incomplete.
+
+---
+
 ## Vocabulary: Words vs Replacements
 
 Both run in Rust right after transcription on the server and on the local Core ML helper, and sync automatically across every Mac connected to the same server:
@@ -137,6 +151,8 @@ Both run in Rust right after transcription on the server and on the local Core M
 | --- | --- | --- |
 | **Words** | Proper nouns, camelCase, acronyms, dotted or hyphenated names. Ponder auto-generates spoken variants. | `AVAudioEngine` fixes `"av audio engine"` and `"a v audio engine"`; `whisper.cpp` fixes `"whisper dot cpp"` |
 | **Replacements** | Phonetic mishearings or shorthand (`heard -> written`). Overrides auto-generated Word rules. | `rtx 2080 t` -> `RTX 2080 Ti`, `p dito` -> `PDiTO` |
+
+With **Text cleanup** on, Words also fix close mishearings of up to three spoken words, so `Tailscale` fixes `"tail skale"` and `Parakeet` fixes `"parakete"`. To stay safe this only applies to Words of six or more letters, needs the heard text to sound alike and be one or two letters off, and never rewrites an ordinary English word (`Ponder` leaves `"wonder"` alone); Replacements always match exactly.
 
 When running in **Network** mode, edits push immediately to `PUT /v1/vocab` on the server and pull automatically on startup, wake, or refresh across your other Macs. Edits made in **Local** mode stay queued and push automatically when you connect to a server.
 

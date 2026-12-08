@@ -27,6 +27,7 @@ final class AppController: ObservableObject {
                     Task { [weak self] in await self?.testEndpointAndSync() }
                 }
             }
+            stopFileJobIfDestinationChanged()
         }
     }
     @Published var serverURL: String {
@@ -36,6 +37,7 @@ final class AppController: ObservableObject {
                 endpointGeneration &+= 1
                 endpointStatus = .unknown
                 vocabStore.setActiveEndpoint(client.normalizeBaseURL(serverURL))
+                stopFileJobIfDestinationChanged()
             }
         }
     }
@@ -70,11 +72,19 @@ final class AppController: ObservableObject {
     @Published var playSounds: Bool {
         didSet { UserDefaults.standard.set(playSounds, forKey: "ponder.playSounds") }
     }
+    /// Saves the audio of each successful dictation next to its transcript for 7 days.
+    /// Turning it off stops new audio; what is already saved stays until it expires or is deleted.
+    @Published var keepAudio: Bool {
+        didSet { UserDefaults.standard.set(keepAudio, forKey: "ponder.keepAudio") }
+    }
     @Published var showOverlayHUD: Bool {
         didSet {
             UserDefaults.standard.set(showOverlayHUD, forKey: "ponder.showOverlayHUD")
             if !showOverlayHUD {
+                hud.clearFileLayer()
                 hud.update(.hidden)
+            } else {
+                updateFileHUD()
             }
         }
     }
@@ -91,12 +101,22 @@ final class AppController: ObservableObject {
     /// Shown when the user picks Local before the Core ML model is on disk.
     @Published var showLocalDownloadPrompt = false
     @Published private(set) var switchToLocalWhenInstalled = false
+    /// Audio and video files to transcribe: the one running, then those queued, then any that
+    /// failed, which stay until dismissed.
+    @Published private(set) var fileJobs: [FileJob] = []
 
     private var activeTakeID: UInt64 = 0
     private var endpointGeneration: UInt64 = 0
     private var healthCheckGeneration: UInt64 = 0
     private var permissionPollGeneration: UInt64 = 0
     private var permissionPollTask: Task<Void, Never>?
+    private var fileJobTask: Task<Void, Never>?
+    /// The running file's text so far, so quitting mid-job still leaves it in History.
+    private var runningFileProgress: FileTranscriptionProgress?
+    /// The engine and server the running file started with.
+    private var runningFileContext: FileJobContext?
+    /// Bumped by each finished file, so an older transcript still waiting to be copied gives way.
+    private var fileCopyGeneration: UInt64 = 0
     nonisolated(unsafe) private var deviceListenerBlock: AudioObjectPropertyListenerBlock?
     nonisolated(unsafe) private var defaultInputListenerBlock: AudioObjectPropertyListenerBlock?
 
@@ -108,6 +128,8 @@ final class AppController: ObservableObject {
     let historyStore = HistoryStore()
 
     var history: [TranscriptEntry] { historyStore.entries }
+    /// History without transcribed files, for latency figures and the popover's latest take.
+    var dictationHistory: [TranscriptEntry] { historyStore.entries.filter { !$0.isFile } }
     var failedRecordings: [FailedRecording] { historyStore.failedRecordings }
 
     private let client = TranscriptionClient()
@@ -133,6 +155,7 @@ final class AppController: ObservableObject {
         inputDeviceUID = ud.string(forKey: "ponder.inputDeviceUID") ?? ""
         playSounds = ud.object(forKey: "ponder.playSounds") as? Bool ?? true
         showOverlayHUD = ud.object(forKey: "ponder.showOverlayHUD") as? Bool ?? true
+        keepAudio = ud.object(forKey: "ponder.keepAudio") as? Bool ?? true
 
         vocabStore.setActiveEndpoint(client.normalizeBaseURL(serverURL))
 
@@ -210,6 +233,8 @@ final class AppController: ObservableObject {
             // Runs synchronously on the main thread right before exit; do not defer to a Task.
             MainActor.assumeIsolated {
                 self?.sounds.shutdown()
+                self?.saveRunningFileOnQuit()
+                self?.historyStore.flushPendingWrites()
                 self?.localModels.stopHelper()
                 self?.localModels.cancelDownload()
             }
@@ -224,6 +249,7 @@ final class AppController: ObservableObject {
                 self?.refreshPermissions(prompt: false)
                 self?.refreshAudioDevices()
                 self?.historyStore.pruneExpired()
+                self?.historyStore.reconcileAudioFiles()
                 if self?.microphoneGranted == true {
                     self?.audio.prepare(preferredDeviceUID: self?.inputDeviceUID ?? "")
                 }
@@ -628,6 +654,28 @@ final class AppController: ObservableObject {
         historyStore.clearHistory()
     }
 
+    var savedAudioBytes: Int { historyStore.totalAudioBytes }
+
+    func deleteSavedAudio() {
+        historyStore.deleteAllAudio()
+    }
+
+    func revealAudio(for entry: TranscriptEntry) {
+        guard let url = historyStore.audioURL(for: entry) else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            // Deleted outside Ponder: drop the stale reference so the row stops offering it.
+            historyStore.reconcileAudioFiles()
+        }
+    }
+
+    func revealRecordingsFolder() {
+        let dir = historyStore.recordingsDir
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+
     private func safeMs(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
         let clamped = max(0, min(value, Double(Int.max / 2)))
@@ -644,7 +692,7 @@ final class AppController: ObservableObject {
         let start = CFAbsoluteTimeGetCurrent()
 
         do {
-            let (resp, usedBackend): (TranscribeResponse, String) = try await dispatchTranscription(pcm16: pcm16)
+            let (resp, usedBackend, cleanup) = try await dispatchTranscription(pcm16: pcm16)
             let totalMs = safeMs((CFAbsoluteTimeGetCurrent() - start) * 1000.0)
 
             if resp.skipped_silence || resp.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -657,6 +705,32 @@ final class AppController: ObservableObject {
                 return
             }
 
+            // Paste first. History, audio and every other disk write wait until the text has landed,
+            // so nothing added here can delay it.
+            let pasted: Bool
+            if shouldPaste {
+                if let focusTarget {
+                    pasted = PasteController.paste(resp.text, requiring: focusTarget)
+                } else {
+                    pasted = false
+                }
+            } else {
+                copyToPasteboard(resp.text)
+                pasted = true
+            }
+
+            if !pasted {
+                // Focus moved or could not be positively verified; keep transcript in History
+                // so the user can paste intentionally via ⇧⌘V or Copy without clobbering focus.
+                if showOverlayHUD {
+                    hud.update(.notice("Saved to History · focus changed"))
+                } else if playSounds {
+                    sounds.playError()
+                }
+            } else if showOverlayHUD {
+                hud.update(.done(totalMs: totalMs))
+            }
+
             let serverMs = safeMs(resp.timings_ms.server_total_ms)
             let inferMs = safeMs(resp.timings_ms.infer_ms)
             let entry = TranscriptEntry(
@@ -666,36 +740,20 @@ final class AppController: ObservableObject {
                 totalMs: totalMs,
                 inferMs: inferMs,
                 networkMs: max(0, totalMs - serverMs),
-                audioDurationMs: Int(clamping: resp.audio_duration_ms)
+                audioDurationMs: Int(clamping: resp.audio_duration_ms),
+                rawText: resp.raw_text,
+                cleanupMode: cleanup.rawValue
             )
-            let transcriptSaved = historyStore.addTranscript(entry)
-            if let failedItem, transcriptSaved {
-                historyStore.removeFailed(failedItem)
-            }
-
-            if shouldPaste {
-                let pasted: Bool
-                if let focusTarget {
-                    pasted = PasteController.paste(resp.text, requiring: focusTarget)
-                } else {
-                    pasted = false
+            // Both write on a background queue. The WAV comes from the in-memory samples, so a
+            // retried clip's audio lands in recordings/ even though its .pcm is removed once the
+            // transcript is safely on disk.
+            historyStore.addTranscript(entry, onSaved: failedItem.map { item in
+                { [weak self] saved in
+                    if saved { self?.historyStore.removeFailed(item) }
                 }
-                if !pasted {
-                    // Focus moved or could not be positively verified; keep transcript in History
-                    // so the user can paste intentionally via ⇧⌘V or Copy without clobbering focus.
-                    if showOverlayHUD {
-                        hud.update(.notice("Saved to History · focus changed"))
-                    } else if playSounds {
-                        sounds.playError()
-                    }
-                    return
-                }
-            } else {
-                copyToPasteboard(resp.text)
-            }
-
-            if showOverlayHUD {
-                hud.update(.done(totalMs: totalMs))
+            })
+            if keepAudio {
+                historyStore.saveAudio(pcm16, for: entry.id)
             }
         } catch {
             lastError = error.localizedDescription
@@ -715,7 +773,7 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func dispatchTranscription(pcm16: Data) async throws -> (TranscribeResponse, String) {
+    private func dispatchTranscription(pcm16: Data) async throws -> (TranscribeResponse, String, CleanupMode) {
         let cleanup = cleanupMode
         switch backendMode {
         case .network:
@@ -733,7 +791,7 @@ final class AppController: ObservableObject {
                         break
                     }
                 }
-                return (resp, LatencyFormat.shortHost(base.host ?? "network"))
+                return (resp, LatencyFormat.shortHost(base.host ?? "network"), cleanup)
             } catch {
                 if endpointGeneration == epGen {
                     endpointStatus = .error(error.localizedDescription)
@@ -742,7 +800,7 @@ final class AppController: ObservableObject {
                     if showOverlayHUD { hud.update(.transcribing("local fallback")) }
                     let localURL = try await localModels.ensureHelperRunning()
                     let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0, cleanup: cleanup)
-                    return (resp, "local fallback")
+                    return (resp, "local fallback", cleanup)
                 }
                 throw error
             }
@@ -755,7 +813,7 @@ final class AppController: ObservableObject {
             }
             let localURL = try await localModels.ensureHelperRunning()
             let resp = try await client.postPCM16(pcm16, baseURL: localURL, timeout: 15.0, cleanup: cleanup)
-            return (resp, "local")
+            return (resp, "local", cleanup)
         }
     }
 
@@ -763,6 +821,284 @@ final class AppController: ObservableObject {
         if showOverlayHUD {
             hud.update(.error(msg))
         }
+    }
+
+    // MARK: - File transcription
+
+    var isTranscribingFile: Bool { fileJobs.contains(where: \.isRunning) }
+
+    /// Queues audio or video files. They run one at a time; each ends with its transcript on the
+    /// clipboard and in History.
+    func transcribeFiles(_ urls: [URL]) {
+        let jobs = urls.filter(\.isFileURL).map { FileJob(url: $0) }
+        guard !jobs.isEmpty else { return }
+        // Behind the running and queued files, ahead of failed ones still listed.
+        let at = fileJobs.firstIndex { if case .failed = $0.status { return true } else { return false } } ?? fileJobs.endIndex
+        fileJobs.insert(contentsOf: jobs, at: at)
+        startNextFileJob()
+    }
+
+    /// Cancels the running file (its text so far is kept in History, marked incomplete), or
+    /// removes a queued or failed one from the list.
+    func cancelFileJob(_ id: UUID) {
+        guard let job = fileJobs.first(where: { $0.id == id }) else { return }
+        if job.isRunning {
+            fileJobTask?.cancel()
+        } else {
+            fileJobs.removeAll { $0.id == id }
+        }
+    }
+
+    private func startNextFileJob() {
+        guard fileJobTask == nil else { return }
+        guard let index = fileJobs.firstIndex(where: { $0.status == .queued }) else {
+            updateFileHUD()
+            return
+        }
+        fileJobs[index].status = .running
+        let job = fileJobs[index]
+        let cleanup = cleanupMode
+        // The engine and server are fixed when the file starts. If either is changed while it
+        // runs, the file stops (see `stopFileJobIfDestinationChanged`): no audio may go to a
+        // server after the user picked Local, or to a different server than the first half did.
+        let context = FileJobContext(backendMode: backendMode, serverURL: serverURL)
+        runningFileContext = context
+        let started = Date()
+        runningFileProgress = nil
+        updateFileHUD()
+
+        fileJobTask = Task { [weak self] in
+            let result = await FileTranscriber().transcribe(
+                file: job.url,
+                transcribe: { [weak self] piece in
+                    guard let self else { throw CancellationError() }
+                    return try await self.transcribeFilePiece(piece, cleanup: cleanup, context: context)
+                },
+                progress: { [weak self] progress in
+                    await self?.fileJobAdvanced(job.id, progress)
+                }
+            )
+            self?.finishFileJob(job, result: result, cleanup: cleanup, started: started, stopReason: context.stopReason)
+        }
+    }
+
+    private func fileJobAdvanced(_ id: UUID, _ progress: FileTranscriptionProgress) {
+        guard let index = fileJobs.firstIndex(where: { $0.id == id }) else { return }
+        runningFileProgress = progress
+        fileJobs[index].positionMs = progress.positionMs
+        fileJobs[index].durationMs = progress.durationMs
+        updateFileHUD()
+    }
+
+    /// One piece of a file, through the same backend choice as dictation but with the file's own
+    /// timeout, and never touching the HUD. It waits while a dictation is under way, so a
+    /// dictation never queues behind more than the piece already in flight.
+    private func transcribeFilePiece(_ piece: FilePiece, cleanup: CleanupMode, context: FileJobContext) async throws -> FilePieceText {
+        await waitForDictationToFinish()
+        // The setting may have changed while this piece waited; nothing is sent after that.
+        stopFileJobIfDestinationChanged()
+        try Task.checkCancellation()
+        let timeout = FileTranscription.pieceTimeout(seconds: piece.seconds)
+
+        if context.backendMode == .network && !context.serverFailed {
+            let epGen = endpointGeneration
+            guard let base = client.normalizeBaseURL(context.serverURL) else {
+                throw TranscriptionError.invalidEndpoint("Invalid server URL")
+            }
+            do {
+                let resp = try await client.postFilePiece(piece.pcm16, baseURL: base, timeout: timeout, cleanup: cleanup)
+                if endpointGeneration == epGen && context.serverURL == serverURL {
+                    switch endpointStatus {
+                    case .error, .unknown:
+                        Task { [weak self] in await self?.testEndpointAndSync() }
+                    case .connected, .checking:
+                        break
+                    }
+                }
+                return FilePieceText(text: resp.text, backend: LatencyFormat.shortHost(base.host ?? "network"), inferMs: safeMs(resp.timings_ms.infer_ms))
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                if endpointGeneration == epGen && context.serverURL == serverURL {
+                    endpointStatus = .error(error.localizedDescription)
+                }
+                guard autoFallbackToLocal && localModels.isInstalled && !localModels.isRemoving else { throw error }
+                // An unreachable server can take the whole idle timeout to fail, so the rest of
+                // this file goes straight to the local model instead of waiting on it piece by piece.
+                context.serverFailed = true
+            }
+        }
+
+        guard localModels.isInstalled && !localModels.isRemoving else {
+            throw TranscriptionError.localUnavailable(
+                localModels.isRemoving ? "Local model is being removed" : "Local model not installed"
+            )
+        }
+        let localURL = try await localModels.ensureHelperRunning()
+        try Task.checkCancellation()
+        let resp = try await client.postFilePiece(piece.pcm16, baseURL: localURL, timeout: timeout, cleanup: cleanup)
+        return FilePieceText(
+            text: resp.text,
+            backend: context.backendMode == .network ? "local fallback" : "local",
+            inferMs: safeMs(resp.timings_ms.infer_ms)
+        )
+    }
+
+    private func waitForDictationToFinish() async {
+        guard capturePhase != .idle else { return }
+        for await phase in $capturePhase.values where phase == .idle {
+            return
+        }
+    }
+
+    private func finishFileJob(
+        _ job: FileJob,
+        result: FileTranscriptionResult,
+        cleanup: CleanupMode,
+        started: Date,
+        stopReason: String?
+    ) {
+        fileJobTask = nil
+        runningFileProgress = nil
+        runningFileContext = nil
+        let name = job.name
+        let text = result.text
+        let durationMs = result.durationMs ?? result.transcribedMs
+
+        func addEntry(complete: Bool) {
+            historyStore.addTranscript(TranscriptEntry(
+                timestamp: Date(),
+                text: text,
+                backend: result.backend ?? (backendMode == .network ? shortServerHost : "local"),
+                totalMs: safeMs(Date().timeIntervalSince(started) * 1000),
+                inferMs: result.inferMs,
+                networkMs: 0,
+                audioDurationMs: durationMs,
+                cleanupMode: cleanup.rawValue,
+                sourceFileName: name,
+                incompleteAtMs: complete ? nil : result.transcribedMs
+            ))
+        }
+
+        func fail(_ message: String) {
+            if let index = fileJobs.firstIndex(where: { $0.id == job.id }) {
+                fileJobs[index].status = .failed(message)
+                // Failed files go to the end, after anything still queued.
+                let failed = fileJobs.remove(at: index)
+                fileJobs.append(failed)
+            }
+        }
+
+        switch result.ending {
+        case .finished where !text.isEmpty:
+            fileJobs.removeAll { $0.id == job.id }
+            addEntry(complete: true)
+            // The whole transcript, copied but never pasted: it may be an hour of text.
+            copyFileTranscript(text) { [weak self] in
+                guard let self, self.showOverlayHUD else { return }
+                self.hud.showFileNotice(.fileDone("Copied · \(FileTranscription.words(text))"), seconds: 2.2)
+            }
+        case .finished:
+            fail("No speech found.")
+            if showOverlayHUD {
+                hud.showFileNotice(.notice("No speech in \(name)"), seconds: 2.5)
+            }
+        case .cancelled:
+            if !text.isEmpty {
+                addEntry(complete: false)
+            }
+            if let stopReason {
+                // Stopped by a settings change, not by the user: keep it listed with the reason.
+                if text.isEmpty {
+                    fail(stopReason)
+                } else {
+                    fail("Stopped at \(FileTranscription.position(result.transcribedMs, of: result.durationMs)). \(stopReason) The text up to there is in History.")
+                }
+                if showOverlayHUD {
+                    hud.showFileNotice(.notice("Stopped \(name) · engine changed"), seconds: 2.5)
+                }
+            } else {
+                fileJobs.removeAll { $0.id == job.id }
+                if showOverlayHUD {
+                    hud.showFileNotice(.notice(text.isEmpty ? "Cancelled" : "Cancelled · text so far is in History"), seconds: 2.0)
+                }
+            }
+        case .failed(let error):
+            let reason = error.localizedDescription
+            if !text.isEmpty {
+                addEntry(complete: false)
+                fail("Stopped at \(FileTranscription.position(result.transcribedMs, of: result.durationMs)). \(reason) The text up to there is in History.")
+            } else {
+                fail(reason)
+            }
+            // Never over a dictation in progress: its own sounds must mean what they always did.
+            if playSounds && capturePhase == .idle { sounds.playError() }
+            if showOverlayHUD {
+                hud.showFileNotice(.error(text.isEmpty ? reason : "Saved incomplete · \(reason)"), seconds: 3.0)
+            }
+        }
+        startNextFileJob()
+    }
+
+    /// Stops the running file when the engine or server it started with is no longer the one
+    /// selected. Its text so far is kept in History as incomplete, and the file stays listed with
+    /// the reason; dropping it again transcribes it with the new setting.
+    private func stopFileJobIfDestinationChanged() {
+        guard let context = runningFileContext, context.stopReason == nil else { return }
+        let changed = context.backendMode != backendMode
+            || (context.backendMode == .network && context.serverURL != serverURL)
+        guard changed else { return }
+        context.stopReason = "The engine or server was changed while this file was running. Transcribe it again to use the new setting."
+        fileJobTask?.cancel()
+    }
+
+    /// Copies a finished file's transcript, waiting out any dictation paste in flight.
+    /// `PasteController` leaves dictated text on the clipboard for a moment so the target app can
+    /// read it. Writing a file's transcript in that moment could paste the whole file into the
+    /// app being dictated into. Once the paste has settled, a later dictation saves and restores
+    /// the transcript like any other clipboard content.
+    private func copyFileTranscript(_ text: String, then done: @escaping @MainActor () -> Void) {
+        fileCopyGeneration &+= 1
+        copyFileTranscript(text, generation: fileCopyGeneration, then: done)
+    }
+
+    private func copyFileTranscript(_ text: String, generation: UInt64, then done: @escaping @MainActor () -> Void) {
+        // A newer file finished while this one waited: its transcript is the one to keep.
+        guard generation == fileCopyGeneration else { return }
+        guard PasteController.isPasteInFlight else {
+            copyToPasteboard(text)
+            done()
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(60))
+            self?.copyFileTranscript(text, generation: generation, then: done)
+        }
+    }
+
+    private func updateFileHUD() {
+        guard showOverlayHUD, let job = fileJobs.first(where: \.isRunning) else {
+            hud.setFileProgress(nil)
+            return
+        }
+        hud.setFileProgress(.fileProgress(name: job.name, position: job.positionText))
+    }
+
+    /// Called as Ponder quits: a file still running keeps the text it has so far.
+    private func saveRunningFileOnQuit() {
+        guard let job = fileJobs.first(where: \.isRunning), let progress = runningFileProgress, !progress.text.isEmpty else { return }
+        fileJobTask?.cancel()
+        historyStore.addTranscript(TranscriptEntry(
+            timestamp: Date(),
+            text: progress.text,
+            backend: backendMode == .network ? shortServerHost : "local",
+            totalMs: 0,
+            inferMs: 0,
+            networkMs: 0,
+            audioDurationMs: progress.durationMs ?? progress.positionMs,
+            cleanupMode: cleanupMode.rawValue,
+            sourceFileName: job.name,
+            incompleteAtMs: progress.positionMs
+        ))
     }
 
     // MARK: - UI helpers
@@ -803,7 +1139,8 @@ final class AppController: ObservableObject {
 
     @discardableResult
     func pasteLastTranscript() -> Bool {
-        guard capturePhase == .idle, let latest = history.first else { return false }
+        // The last dictation, as always: a transcribed file can be an hour of text.
+        guard capturePhase == .idle, let latest = history.first(where: { !$0.isFile }) else { return false }
         let text = latest.text
         // Dispatch pasteboard IPC off the CGEventTap callback so promised pasteboard data cannot time out the tap.
         DispatchQueue.main.async { [weak self] in
@@ -843,7 +1180,7 @@ final class AppController: ObservableObject {
 
     var menuBarVisualState: MenuBarVisualState {
         if isRecording { return .recording }
-        if isTranscribing { return .transcribing }
+        if isTranscribing || isTranscribingFile { return .transcribing }
         if !accessibilityGranted || !microphoneGranted { return .warning }
         if backendMode == .local && !localModels.isInstalled {
             return .warning
@@ -894,5 +1231,22 @@ final class AppController: ObservableObject {
         case .local:
             return localModels.isInstalled ? "Local Core ML ready" : "Local model not installed"
         }
+    }
+}
+
+/// State shared by the pieces of one file job.
+@MainActor
+private final class FileJobContext {
+    /// Where this file's audio goes, as set when the file started.
+    let backendMode: BackendMode
+    let serverURL: String
+    /// The server failed and the local model took over; the rest of the file stays local.
+    var serverFailed = false
+    /// Set when a settings change stopped the job, with the message to show for it.
+    var stopReason: String?
+
+    init(backendMode: BackendMode, serverURL: String) {
+        self.backendMode = backendMode
+        self.serverURL = serverURL
     }
 }

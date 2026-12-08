@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+mod self_correction;
+
 /// Text post-processing mode applied after ASR and before custom vocabulary rules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -7,6 +9,13 @@ pub enum CleanupMode {
     #[default]
     Off,
     Fast,
+}
+
+impl CleanupMode {
+    /// Whether near misses of Vocabulary words are fixed too. Off only applies the exact rules.
+    pub fn fuzzy_vocabulary(self) -> bool {
+        !matches!(self, CleanupMode::Off)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1245,6 +1254,7 @@ fn polish_spacing(input: &str) -> String {
 }
 
 /// Fast, deterministic (< 1 ms) cleanup for ASR output:
+/// resolves explicit spoken self-corrections ("Tuesday, no wait, Wednesday"),
 /// removes safe hesitation fillers and normalizes spoken versions, decimals,
 /// alphanumeric codes, percentages, and technical units without altering normal prose.
 pub fn cleanup_fast(input: &str) -> String {
@@ -1252,6 +1262,7 @@ pub fn cleanup_fast(input: &str) -> String {
         return input.trim().to_string();
     }
     let (tokens, trailing_ws) = tokenize(input);
+    let tokens = self_correction::resolve_self_corrections(tokens);
     let tokens = strip_fillers(tokens);
     if tokens.is_empty() {
         return String::new();
