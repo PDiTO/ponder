@@ -179,7 +179,7 @@ struct MenuBarPopover: View {
 
     @ViewBuilder
     private var latestCard: some View {
-        if let latest = app.history.first {
+        if let latest = app.dictationHistory.first {
             let isCopied = (copiedEntryID == latest.id)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

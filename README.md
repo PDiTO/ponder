@@ -130,6 +130,19 @@ Environment variables supported by `ponder-server`:
 
 ---
 
+## Transcribe a recording
+
+Ponder can also transcribe an audio or video file, such as an hour-long meeting. There are two ways in:
+
+- Drag the file from Finder onto the Ponder menu bar icon.
+- In **Settings -> History**, click **Transcribe file…**, or drop files anywhere on the History page.
+
+Ponder reads m4a, mp3, wav, aiff, caf and flac, and the audio of mp4, mov and m4v videos. macOS 27 also reads Ogg and Opus. WebM and MKV don't work. Ponder cuts the audio into pieces of up to two minutes at pauses and sends them one after another through your current engine, Text cleanup and Vocabulary, so there's no length limit. A 65 minute recording takes about 30 s on the local model. The floating capsule shows the file's name and position, and History shows the same with a Cancel button.
+
+When it's done, Ponder copies the whole transcript to the clipboard without pasting it, and saves it in History under the file's name, with a blank line at each cut. It doesn't copy the file's audio. Dictation always goes first. If you dictate while a file is running, the file waits, and your dictation waits for at most the one piece already in flight. Several files run one at a time, and each one is copied as it finishes. If a piece keeps failing or you cancel, History keeps the text so far, marked incomplete.
+
+---
+
 ## Vocabulary: Words vs Replacements
 
 Both run in Rust right after transcription on the server and on the local Core ML helper, and sync automatically across every Mac connected to the same server:

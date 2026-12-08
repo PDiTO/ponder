@@ -9,6 +9,10 @@ enum HUDState: Equatable {
     case done(totalMs: Int)
     case notice(String)
     case error(String)
+    /// A file being transcribed: its name and how far it has got, e.g. "4:10 of 12:04".
+    case fileProgress(name: String, position: String)
+    /// A file finished, e.g. "Copied · 1,204 words".
+    case fileDone(String)
 
     /// The case name only. Messages can quote errors, so logs never include them.
     var kind: String {
@@ -19,6 +23,8 @@ enum HUDState: Equatable {
         case .done: return "done"
         case .notice: return "notice"
         case .error: return "error"
+        case .fileProgress: return "fileProgress"
+        case .fileDone: return "fileDone"
         }
     }
 }
@@ -58,6 +64,17 @@ final class OverlayHUDController {
     private var reportedFailure = false
     private var reportedCovered = false
 
+    /// File transcription has its own layer under dictation: a progress line while a file runs,
+    /// and a short message when one ends. It shows only while no dictation state does. Dictation
+    /// replaces it at once through `update`, and it comes back once dictation's HUD has hidden.
+    /// With no file running none of this is set, and `update` behaves exactly as before.
+    private var fileProgress: HUDState?
+    private var fileNotice: HUDState?
+    private var fileNoticeSeconds: Double = 0
+    private var fileNoticeTask: Task<Void, Never>?
+    /// True while the panel shows the file layer rather than a dictation state.
+    private var showingFileLayer = false
+
     init() {}
 
     /// Call asynchronously after App launch (never inside @StateObject init) to pre-warm the panel.
@@ -70,10 +87,16 @@ final class OverlayHUDController {
         hideTask = nil
 
         if state == .hidden {
-            hideAnimated()
+            endDictationState()
             return
         }
 
+        if showingFileLayer {
+            showingFileLayer = false
+            // A file message cut short by dictation shows in full once dictation is done.
+            fileNoticeTask?.cancel()
+            fileNoticeTask = nil
+        }
         ensurePanel()
         if state != .listening {
             model.level = 0
@@ -92,6 +115,83 @@ final class OverlayHUDController {
         default:
             break
         }
+    }
+
+    // MARK: - File layer
+
+    /// The progress line of the file being transcribed, or nil when none is.
+    func setFileProgress(_ state: HUDState?) {
+        guard fileProgress != state else { return }
+        fileProgress = state
+        refreshFileLayerIfFree()
+    }
+
+    /// A message about a file that just ended. It shows for `seconds` once the HUD is free, ahead
+    /// of the next file's progress.
+    func showFileNotice(_ state: HUDState, seconds: Double) {
+        fileNoticeTask?.cancel()
+        fileNoticeTask = nil
+        fileNotice = state
+        fileNoticeSeconds = seconds
+        refreshFileLayerIfFree()
+    }
+
+    /// Drops the file layer, for when the HUD is turned off.
+    func clearFileLayer() {
+        fileNoticeTask?.cancel()
+        fileNoticeTask = nil
+        fileNotice = nil
+        fileProgress = nil
+        refreshFileLayerIfFree()
+    }
+
+    /// Shows the file layer, or updates it in place, unless a dictation state is on screen.
+    private func refreshFileLayerIfFree() {
+        guard showingFileLayer || model.state == .hidden else { return }
+        showFileLayer()
+    }
+
+    /// A dictation state has finished: the file layer takes the HUD back, or it hides.
+    private func endDictationState() {
+        showingFileLayer = false
+        if fileNotice != nil || fileProgress != nil {
+            showFileLayer()
+        } else {
+            hideAnimated()
+        }
+    }
+
+    private func showFileLayer() {
+        guard let next = fileNotice ?? fileProgress else {
+            if showingFileLayer {
+                showingFileLayer = false
+                hideAnimated()
+            }
+            return
+        }
+        if fileNotice != nil, fileNoticeTask == nil {
+            let seconds = fileNoticeSeconds
+            fileNoticeTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard let self, !Task.isCancelled else { return }
+                self.fileNoticeTask = nil
+                self.fileNotice = nil
+                self.refreshFileLayerIfFree()
+            }
+        }
+        if showingFileLayer, model.state != .hidden, panel?.isVisible == true {
+            // Already up: only the text changes, with no window-server work.
+            if model.state != next { model.state = next }
+            return
+        }
+        hideTask?.cancel()
+        hideTask = nil
+        showingFileLayer = true
+        ensurePanel()
+        model.level = 0
+        present(for: next)
+        model.state = next
+        scheduleVisibilityCheck()
     }
 
     func updateLevel(_ rawLevel: Float) {
@@ -144,7 +244,7 @@ final class OverlayHUDController {
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            self?.hideAnimated()
+            self?.endDictationState()
         }
     }
 
@@ -468,7 +568,7 @@ private struct HUDContentView: View {
         case .listening: return .listening
         case .transcribing(let via): return .transcribing(fallback: via.contains("fallback"))
         case .done(let totalMs): return .done(totalMs: totalMs)
-        case .hidden, .notice, .error: return nil
+        case .hidden, .notice, .error, .fileProgress, .fileDone: return nil
         }
     }
 
@@ -481,7 +581,35 @@ private struct HUDContentView: View {
             messageRow(symbol: "clock.arrow.circlepath", tint: Theme.indigo, text: msg)
         } else if case .error(let msg) = model.state {
             messageRow(symbol: "exclamationmark.triangle.fill", tint: Theme.loss, text: msg)
+        } else if case .fileProgress(let name, let position) = model.state {
+            fileProgressRow(name: name, position: position)
+        } else if case .fileDone(let msg) = model.state {
+            messageRow(symbol: "checkmark.circle.fill", tint: Theme.gain, text: msg)
         }
+    }
+
+    /// The name gives way first, from the middle, so the extension and the position stay readable.
+    private func fileProgressRow(name: String, position: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "waveform")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.indigo)
+            Text(name)
+                .font(Theme.rounded(12, .semibold))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(position)
+                .font(Theme.text(12, .medium))
+                .foregroundStyle(Theme.ink3)
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Transcribing \(name), \(position)")
     }
 
     private func messageRow(symbol: String, tint: Color, text: String) -> some View {

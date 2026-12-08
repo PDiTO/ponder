@@ -41,6 +41,73 @@ private final class PopoverHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
+/// Lies over the status button and takes audio or video files dropped on the menu bar icon.
+/// Clicks must reach the button exactly as before, so for a mouse press or release it reports no
+/// hit and AppKit delivers the click to the button underneath. Only drags stop here.
+private final class StatusItemDropView: NSView {
+    var onDrop: (([URL]) -> Void)?
+    var onTargeted: ((Bool) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // `currentEvent` is the click being delivered. A stale one (from an earlier click) must
+        // not hide this view from a drag that arrives later, hence the age check.
+        if let event = NSApp.currentEvent, Self.clickTypes.contains(event.type),
+           ProcessInfo.processInfo.systemUptime - event.timestamp < 1 {
+            return nil
+        }
+        return super.hitTest(point)
+    }
+
+    private static let clickTypes: Set<NSEvent.EventType> = [
+        .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+    ]
+
+    // If a click does land here anyway, NSView passes it up the responder chain to the button.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
+        let urls = info.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL]
+        return urls ?? []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !fileURLs(sender).isEmpty else { return [] }
+        onTargeted?(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onTargeted?(false)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        onTargeted?(false)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(sender)
+        onTargeted?(false)
+        guard !urls.isEmpty else { return false }
+        onDrop?(urls)
+        return true
+    }
+}
+
 /// Owns the `NSStatusItem`, the edge-to-edge rounded Kakeibo popover panel, and the Settings window.
 /// Replaces SwiftUI's `MenuBarExtra(.window)`, which adds translucent top/bottom bands on macOS 27.
 @MainActor
@@ -75,6 +142,7 @@ final class MenuBarController: NSObject, NSWindowDelegate {
             button.target = self
             button.action = #selector(togglePopover(_:))
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            installDropTarget(on: button)
         }
 
         updateStatusButton()
@@ -88,6 +156,20 @@ final class MenuBarController: NSObject, NSWindowDelegate {
                 }
             }
             .store(in: &cancellables)
+    }
+
+    /// Files dropped on the icon are transcribed. The icon highlights while a file is over it.
+    private func installDropTarget(on button: NSStatusBarButton) {
+        let dropView = StatusItemDropView(frame: button.bounds)
+        dropView.autoresizingMask = [.width, .height]
+        dropView.onDrop = { [weak self] urls in
+            self?.app.transcribeFiles(urls)
+        }
+        dropView.onTargeted = { [weak self] targeted in
+            guard let self else { return }
+            self.statusItem.button?.highlight(targeted || self.popoverPanel?.isVisible == true)
+        }
+        button.addSubview(dropView)
     }
 
     func shutdown() {

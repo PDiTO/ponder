@@ -217,6 +217,12 @@ struct TranscriptEntry: Identifiable, Codable, Equatable {
     var audioFileName: String?
     /// Size of that WAV file in bytes, used for the audio budget without touching the disk.
     var audioBytes: Int?
+    /// Set when the text came from an audio or video file rather than dictation: the file's name.
+    /// `totalMs` is then the whole job's time and `audioDurationMs` the file's length.
+    let sourceFileName: String?
+    /// For a file job that failed or was cancelled: how far into the file the text reaches, in ms.
+    /// Nil when the whole file was transcribed.
+    let incompleteAtMs: Int?
 
     init(
         id: UUID = UUID(),
@@ -230,7 +236,9 @@ struct TranscriptEntry: Identifiable, Codable, Equatable {
         rawText: String? = nil,
         cleanupMode: String? = nil,
         audioFileName: String? = nil,
-        audioBytes: Int? = nil
+        audioBytes: Int? = nil,
+        sourceFileName: String? = nil,
+        incompleteAtMs: Int? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -244,9 +252,23 @@ struct TranscriptEntry: Identifiable, Codable, Equatable {
         self.cleanupMode = cleanupMode
         self.audioFileName = audioFileName
         self.audioBytes = audioBytes
+        self.sourceFileName = sourceFileName
+        self.incompleteAtMs = incompleteAtMs
     }
 
     var hasAudio: Bool { audioFileName != nil }
+
+    /// Transcribed from a file. Latency figures and charts leave these out.
+    var isFile: Bool { sourceFileName != nil }
+    var isIncomplete: Bool { incompleteAtMs != nil }
+
+    /// What a History row shows. For a file, the start of the text with paragraph breaks removed:
+    /// a few hundred characters fill the row's three lines, so an hour-long transcript costs a row
+    /// no more than a dictation does.
+    var preview: String {
+        guard isFile else { return text }
+        return String(text.prefix(600)).replacingOccurrences(of: "\n\n", with: " ")
+    }
 
     /// Bytes this entry's audio counts against the budget. Falls back to an estimate from the
     /// duration (16 kHz mono 16-bit = 32 bytes per ms, plus the WAV header) if the size is missing.
