@@ -41,7 +41,7 @@ You can run Ponder standalone on any Apple Silicon Mac (macOS 14+). Everything s
 
 ### Install from GitHub Releases
 
-1. Download `Ponder-v0.3.0-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page (Developer ID signed and Apple notarized).
+1. Download `Ponder-v0.3.1-macos-arm64.zip` from the [Releases](https://github.com/PDiTO/ponder/releases) page (Developer ID signed and Apple notarized).
 2. Unzip, move `Ponder.app` into `/Applications/`, and open it.
 3. Click the Ponder menu bar icon and grant **Accessibility** (for the global hotkey and paste) and **Microphone**. Permissions persist across future updates.
 4. Open **Settings -> Engine -> Local model** and click **Download** (~600 MB Parakeet TDT v3 Core ML model). The local helper loads on demand and uses 0 MB RAM when you switch to Network mode.
@@ -116,6 +116,7 @@ Environment variables supported by `ponder-server`:
 1. Open **Ponder -> Settings -> Engine**.
 2. Switch to **Network**, enter your server URL (e.g. `http://your-gpu-host.tailnet.ts.net:8765`), and click **Test**.
 3. Optionally install the **Local model** below and keep **Auto-fallback to Local** enabled so dictation keeps working seamlessly when you're offline.
+4. The popover footer shows the app's version. The bottom of the Settings sidebar shows it with the server's, marked **older** when the server needs updating.
 
 ---
 

@@ -307,6 +307,24 @@ struct MenuBarPopover: View {
             .buttonStyle(.kakeibo(.danger, compact: true))
             .keyboardShortcut("q", modifiers: .command)
         }
+        // Overlay, so the version sits in the middle of the row without moving the buttons
+        // or changing the footer's height.
+        .overlay { footerVersion }
         .padding(.top, 2)
+    }
+
+    /// Nothing for an unbundled `swift build`, which has no Info.plist version.
+    @ViewBuilder
+    private var footerVersion: some View {
+        let version = AppVersion.current
+        if let label = version.footerLabel {
+            Text(label)
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.ink4)
+                .lineLimit(1)
+                .fixedSize()
+                .help(version.tooltip ?? label)
+                .accessibilityLabel(version.accessibilityLabel)
+        }
     }
 }
