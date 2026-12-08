@@ -78,7 +78,7 @@ final class OverlayHUDController {
         if state != .listening {
             model.level = 0
         }
-        present()
+        present(for: state)
         model.state = state
         scheduleVisibilityCheck()
 
@@ -102,9 +102,19 @@ final class OverlayHUDController {
             : model.level * 0.72 + target * 0.28
     }
 
-    private func present() {
+    /// `state` is the state about to be shown; nil when re-placing the panel without a state change.
+    private func present(for state: HUDState? = nil) {
         guard let panel else { return }
-        positionOnActiveScreen()
+        // Choosing the screen can cost a window-server query on multi-display Macs, so do it when
+        // an appearance starts and not on every state change. The listening → transcribing update
+        // runs between key-up and the transcription request, where every millisecond counts.
+        let startsAppearance = state == .listening
+            || model.state == .hidden
+            || !panel.isVisible
+            || !panel.isOnActiveSpace
+        if startsAppearance {
+            positionOnActiveScreen()
+        }
         // Still ordered in from an earlier Space (the last result was fading out when the user
         // switched to a full-screen app): order it out first so ordering in places it afresh.
         if panel.isVisible && !panel.isOnActiveSpace {
