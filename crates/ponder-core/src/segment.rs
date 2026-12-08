@@ -97,15 +97,21 @@ pub fn split_at_pauses(samples: &[f32], max_piece: usize) -> Vec<Range<usize>> {
 /// piece is cut up again on a fixed grid. Silent pieces are skipped. When the model
 /// stops at least 2 s before a piece ends and the rest is not silent, the rest is
 /// transcribed again from just after the last word, up to three times per piece.
+///
+/// Audio that fits in one window is never retried. That is every ordinary dictation,
+/// and it gets exactly one model call, as it always has: a take that ends with a few
+/// seconds of room noise must not pay for a second call.
 pub fn transcribe_in_pieces<E>(
     samples: &[f32],
     max_piece: usize,
     mut transcribe: impl FnMut(&[f32]) -> Result<PieceTranscript, E>,
 ) -> Result<String, E> {
+    let pieces = split_at_pauses(samples, max_piece);
+    let retries = if pieces.len() > 1 { MAX_RETRIES } else { 0 };
     let mut texts = Vec::new();
-    for piece in split_at_pauses(samples, max_piece) {
+    for piece in pieces {
         let mut start = piece.start;
-        for _ in 0..=MAX_RETRIES {
+        for _ in 0..=retries {
             let audio = &samples[start..piece.end];
             if is_effectively_silent(audio) {
                 break;
@@ -264,21 +270,47 @@ mod tests {
 
     #[test]
     fn model_going_quiet_mid_piece_is_retried_after_the_last_word() {
-        // 25 s of speech; the model stops after the word ending at 12 s the first
-        // time, like the window that lost a new speaker's sentence in a 60 min file.
-        let audio = tone_spans(25.0, &[(0.0, 25.0)]);
+        // 50 s of speech with one pause at 28 s, so two pieces. In the first, the model
+        // stops after the word ending at 12 s, like the window that lost a new speaker's
+        // sentence in a 60 min file.
+        let audio = tone_spans(50.0, &[(0.0, 28.0), (28.4, 50.0)]);
+        let pieces = split_at_pauses(&audio, 30 * SR);
+        assert_eq!(pieces.len(), 2);
         let mut calls = Vec::new();
         let text = transcribe_in_pieces(&audio, 30 * SR, |piece| {
             calls.push(piece.len());
+            let to_the_end = Some(piece.len() as f64 / SR as f64 - 0.2);
             Ok::<_, ()>(match calls.len() {
                 1 => heard("first half.", Some(12.0)),
-                _ => heard("second half.", Some(piece.len() as f64 / SR as f64 - 0.2)),
+                2 => heard("second half.", to_the_end),
+                _ => heard("next piece.", to_the_end),
             })
         })
         .unwrap();
-        assert_eq!(text, "first half. second half.");
-        let resumed_at = (12.0 + RETRY_GAP_S) * SR as f64;
-        assert_eq!(calls, vec![25 * SR, audio.len() - resumed_at as usize]);
+        assert_eq!(text, "first half. second half. next piece.");
+        let resumed_at = ((12.0 + RETRY_GAP_S) * SR as f64) as usize;
+        assert_eq!(
+            calls,
+            vec![
+                pieces[0].len(),
+                pieces[0].len() - resumed_at,
+                pieces[1].len()
+            ]
+        );
+    }
+
+    #[test]
+    fn audio_that_fits_one_window_gets_exactly_one_call() {
+        // An ordinary dictation: the last word ends 6 s before the key is released and
+        // the tail is not silent (room noise). No second call, whatever the model heard.
+        let audio = tone_spans(20.0, &[(0.0, 20.0)]);
+        let mut calls = 0;
+        let text = transcribe_in_pieces(&audio, 30 * SR, |_| {
+            calls += 1;
+            Ok::<_, ()>(heard("what I said", Some(14.0)))
+        })
+        .unwrap();
+        assert_eq!((calls, text.as_str()), (1, "what I said"));
     }
 
     #[test]
@@ -306,15 +338,16 @@ mod tests {
 
     #[test]
     fn retries_are_capped_and_stop_when_nothing_is_heard() {
-        let audio = tone_spans(25.0, &[(0.0, 25.0)]);
-        // The model always hears one word and stops 0.5 s in.
+        let audio = tone_spans(50.0, &[(0.0, 28.0), (28.4, 50.0)]);
+        assert_eq!(split_at_pauses(&audio, 30 * SR).len(), 2);
+        // The model always hears one word and stops 0.5 s in, in both pieces.
         let mut calls = 0;
         transcribe_in_pieces(&audio, 30 * SR, |_| {
             calls += 1;
             Ok::<_, ()>(heard("word", Some(0.5)))
         })
         .unwrap();
-        assert_eq!(calls, 1 + MAX_RETRIES);
+        assert_eq!(calls, 2 * (1 + MAX_RETRIES));
 
         // The model hears nothing: the same audio is not sent again.
         let mut calls = 0;
@@ -323,7 +356,7 @@ mod tests {
             Ok::<_, ()>(heard("", None))
         })
         .unwrap();
-        assert_eq!((calls, text.as_str()), (1, ""));
+        assert_eq!((calls, text.as_str()), (2, ""));
     }
 
     #[test]
