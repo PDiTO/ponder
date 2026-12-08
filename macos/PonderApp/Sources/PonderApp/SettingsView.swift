@@ -139,6 +139,10 @@ private struct SettingsSidebar: View {
             Spacer()
 
             sidebarStatus
+
+            SidebarVersions(app: app)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
         }
         .padding(.horizontal, 8)
         .padding(.bottom, 10)
@@ -197,6 +201,50 @@ private struct SettingsSidebar: View {
             }
         case .local:
             return app.localModels.isInstalled ? "Local · Core ML" : "Local model not installed"
+        }
+    }
+}
+
+/// "Ponder 0.3.1" and, in Network mode with a /health response in hand, "Server 0.3.1".
+/// A server older than the app is flagged so it gets updated.
+private struct SidebarVersions: View {
+    @ObservedObject var app: AppController
+
+    /// Fits "Ponder" and "Server" at 10.5 pt, so the values line up in a second column.
+    private let labelWidth: CGFloat = 42
+
+    var body: some View {
+        let appVersion = AppVersion.current
+        VStack(alignment: .leading, spacing: 3) {
+            row("Ponder", Text(appVersion.displayValue).foregroundStyle(Theme.ink3))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(appVersion.accessibilityLabel)
+
+            if app.backendMode == .network, let server = app.endpointStatus.health?.version {
+                if VersionNumber.isServer(server, olderThan: appVersion.short) {
+                    row("Server", Text("\(server) · older").fontWeight(.semibold).foregroundStyle(Theme.warn))
+                        .help("The server is older than this app and should be updated.")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Server version \(server), older than this app")
+                } else {
+                    row("Server", Text(server).foregroundStyle(Theme.ink3))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Server version \(server)")
+                }
+            }
+        }
+        .font(Theme.text(10.5))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ label: String, _ value: Text) -> some View {
+        HStack(spacing: 0) {
+            Text(label)
+                .foregroundStyle(Theme.ink4)
+                .frame(width: labelWidth, alignment: .leading)
+            value
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 }

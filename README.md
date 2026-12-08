@@ -116,6 +116,7 @@ Environment variables supported by `ponder-server`:
 1. Open **Ponder -> Settings -> Engine**.
 2. Switch to **Network**, enter your server URL (e.g. `http://your-gpu-host.tailnet.ts.net:8765`), and click **Test**.
 3. Optionally install the **Local model** below and keep **Auto-fallback to Local** enabled so dictation keeps working seamlessly when you're offline.
+4. The popover footer shows the app's version. The bottom of the Settings sidebar shows it with the server's, marked **older** when the server needs updating.
 
 ---
 
