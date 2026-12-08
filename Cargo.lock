@@ -703,7 +703,7 @@ checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "ponder-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hound",
  "regex",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "ponder-local"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "ponder-core",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "ponder-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "ponder-core",

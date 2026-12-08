@@ -212,6 +212,19 @@ private struct SidebarVersions: View {
 
     /// Fits "Ponder" and "Server" at 10.5 pt, so the values line up in a second column.
     private let labelWidth: CGFloat = 42
+    /// The last version the server reported, shown while a health check is running so the line
+    /// does not vanish and shift the sidebar on every re-check.
+    @State private var lastServerVersion: String?
+
+    /// Nil in Local mode and when the server is unreachable or not yet checked.
+    private var serverVersion: String? {
+        guard app.backendMode == .network else { return nil }
+        switch app.endpointStatus {
+        case .connected(let health, _): return health.version
+        case .checking: return lastServerVersion
+        case .unknown, .error: return nil
+        }
+    }
 
     var body: some View {
         let appVersion = AppVersion.current
@@ -220,7 +233,7 @@ private struct SidebarVersions: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(appVersion.accessibilityLabel)
 
-            if app.backendMode == .network, let server = app.endpointStatus.health?.version {
+            if let server = serverVersion {
                 if VersionNumber.isServer(server, olderThan: appVersion.short) {
                     row("Server", Text("\(server) · older").fontWeight(.semibold).foregroundStyle(Theme.warn))
                         .help("The server is older than this app and should be updated.")
@@ -235,6 +248,14 @@ private struct SidebarVersions: View {
         }
         .font(Theme.text(10.5))
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { lastServerVersion = app.endpointStatus.health?.version }
+        .onChange(of: app.endpointStatus) { _, status in
+            if let version = status.health?.version {
+                lastServerVersion = version
+            } else if status != .checking {
+                lastServerVersion = nil
+            }
+        }
     }
 
     private func row(_ label: String, _ value: Text) -> some View {
