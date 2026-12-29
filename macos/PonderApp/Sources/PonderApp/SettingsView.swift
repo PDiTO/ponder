@@ -3,41 +3,41 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
+    case general
     case engine
     case audio
     case vocabulary
     case history
-    case general
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .general: return "General"
         case .engine: return "Engine"
         case .audio: return "Audio & Hotkey"
         case .vocabulary: return "Vocabulary"
         case .history: return "History"
-        case .general: return "General"
         }
     }
 
     var subtitle: String {
         switch self {
+        case .general: return "How Ponder starts and signals you."
         case .engine: return "Where speech becomes text, and how fast."
         case .audio: return "The key you hold and the mic it listens to."
         case .vocabulary: return "Words and fixes shared with every Mac."
         case .history: return "Kept for 7 days. Click one to copy."
-        case .general: return "How Ponder starts and signals you."
         }
     }
 
     var symbol: String {
         switch self {
+        case .general: return "gearshape"
         case .engine: return "bolt.horizontal"
         case .audio: return "mic"
         case .vocabulary: return "character.book.closed"
         case .history: return "clock"
-        case .general: return "gearshape"
         }
     }
 }
@@ -65,11 +65,11 @@ struct SettingsView: View {
                         pageHeader
 
                         switch section {
+                        case .general: GeneralPage(app: app)
                         case .engine: EnginePage(app: app)
                         case .audio: AudioPage(app: app)
                         case .vocabulary: VocabularyPage(app: app)
                         case .history: HistoryPage(app: app)
-                        case .general: GeneralPage(app: app)
                         }
                     }
                     .padding(.top, 2)
