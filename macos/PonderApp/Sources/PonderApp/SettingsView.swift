@@ -7,6 +7,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case audio
     case vocabulary
     case history
+    case general
 
     var id: String { rawValue }
 
@@ -16,6 +17,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .audio: return "Audio & Hotkey"
         case .vocabulary: return "Vocabulary"
         case .history: return "History"
+        case .general: return "General"
         }
     }
 
@@ -25,6 +27,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .audio: return "The key you hold and the mic it listens to."
         case .vocabulary: return "Words and fixes shared with every Mac."
         case .history: return "Kept for 7 days. Click one to copy."
+        case .general: return "How Ponder starts and signals you."
         }
     }
 
@@ -34,6 +37,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .audio: return "mic"
         case .vocabulary: return "character.book.closed"
         case .history: return "clock"
+        case .general: return "gearshape"
         }
     }
 }
@@ -65,6 +69,7 @@ struct SettingsView: View {
                         case .audio: AudioPage(app: app)
                         case .vocabulary: VocabularyPage(app: app)
                         case .history: HistoryPage(app: app)
+                        case .general: GeneralPage(app: app)
                         }
                     }
                     .padding(.top, 2)
@@ -794,32 +799,29 @@ private struct AudioPage: View {
                 )
                 MicrophoneList(app: app)
             }
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 0) {
-                SectionCaption(title: "Feedback")
-                SheetCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        ToggleRow(
-                            title: "Sound cues",
-                            detail: "A short chime the instant the key goes down and up.",
-                            verticalPadding: 11,
-                            isOn: $app.playSounds
-                        )
-                        .padding(.horizontal, 14)
+    private func gestureHint(_ key: String, _ effect: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(key)
+                .font(Theme.text(11.5, .semibold))
+                .foregroundStyle(Theme.ink2)
+            Text(effect)
+                .font(Theme.text(11.5))
+                .foregroundStyle(Theme.ink3)
+                .lineLimit(1)
+        }
+    }
+}
 
-                        Hairline(inset: 14)
+// MARK: - General
 
-                        ToggleRow(
-                            title: "Floating status capsule",
-                            detail: "Listening, transcribing and latency at the bottom of the screen.",
-                            verticalPadding: 11,
-                            isOn: $app.showOverlayHUD
-                        )
-                        .padding(.horizontal, 14)
-                    }
-                }
-            }
+private struct GeneralPage: View {
+    @ObservedObject var app: AppController
 
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 0) {
                 SectionCaption(title: "Startup")
                 SheetCard(padding: 0) {
@@ -863,18 +865,31 @@ private struct AudioPage: View {
                     }
                 }
             }
-        }
-    }
 
-    private func gestureHint(_ key: String, _ effect: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(key)
-                .font(Theme.text(11.5, .semibold))
-                .foregroundStyle(Theme.ink2)
-            Text(effect)
-                .font(Theme.text(11.5))
-                .foregroundStyle(Theme.ink3)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                SectionCaption(title: "Feedback")
+                SheetCard(padding: 0) {
+                    VStack(spacing: 0) {
+                        ToggleRow(
+                            title: "Sound cues",
+                            detail: "A short chime the instant the key goes down and up.",
+                            verticalPadding: 11,
+                            isOn: $app.playSounds
+                        )
+                        .padding(.horizontal, 14)
+
+                        Hairline(inset: 14)
+
+                        ToggleRow(
+                            title: "Floating status capsule",
+                            detail: "Listening, transcribing and latency at the bottom of the screen.",
+                            verticalPadding: 11,
+                            isOn: $app.showOverlayHUD
+                        )
+                        .padding(.horizontal, 14)
+                    }
+                }
+            }
         }
     }
 }
