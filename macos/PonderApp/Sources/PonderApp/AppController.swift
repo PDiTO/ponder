@@ -438,20 +438,21 @@ final class AppController: ObservableObject {
     // MARK: - Open at login
 
     private func configureDefaultLaunchAtLoginIfNeeded() {
-        let key = "ponder.didConfigureLaunchAtLogin"
         let ud = UserDefaults.standard
-        guard !ud.bool(forKey: key) else { return }
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        if SMAppService.mainApp.status == .notRegistered {
+        guard !ud.bool(forKey: LaunchAtLoginDefault.appliedKey) else { return }
+        guard LaunchAtLoginDefault.canRegister(bundleURL: Bundle.main.bundleURL) else { return }
+        if LaunchAtLoginDefault.shouldRegister(
+            status: SMAppService.mainApp.status,
+            hasLegacyKey: ud.bool(forKey: LaunchAtLoginDefault.legacyKey)
+        ) {
             do {
                 try SMAppService.mainApp.register()
-                ud.set(true, forKey: key)
             } catch {
-                // Leave unset so moving the app to /Applications and relaunching can retry once.
+                // Leave the key unset so the next launch retries.
+                return
             }
-        } else {
-            ud.set(true, forKey: key)
         }
+        ud.set(true, forKey: LaunchAtLoginDefault.appliedKey)
     }
 
     func refreshLaunchAtLogin() {
